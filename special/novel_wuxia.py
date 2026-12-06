@@ -18,6 +18,10 @@ Usage:
 Title mapping: wuxiaworld chapter number = novellunar chapter number +
 --title-offset. The default -1 was verified for Soul Land 5 (novellunar
 chapter 1 has the same text as wuxiaworld chapter 0, "Prologue").
+The script verifies the offset before building: for the first two
+chapters it compares the opening lines of the wuxiaworld chapter body
+with the novellunar text and stops if they don't match — a wrong offset
+would silently mislabel every title. Pass --no-offset-check to skip.
 
 Wuxiaworld login-gates recent chapter *bodies*, but chapter *titles* still
 render for anonymous visitors, so titles can be fetched without logging in.
@@ -380,6 +384,76 @@ def save_title_cached(cache_dir, wuxia_number, title):
     os.replace(tmp, os.path.join(cache_dir, f"{wuxia_number}.json"))
 
 
+def _opening(text, n=400):
+    """First n chars of whitespace-collapsed, lowercased text."""
+    return " ".join((text or "").split()).lower()[:n]
+
+
+def verify_title_offset(session, slug, wuxia_slug, wuxia_prefix,
+                        chapters, title_offset, wuxia_novel_url, cache_dir,
+                        min_delay, max_delay, start=None, end=None,
+                        n_check=2, threshold=0.8):
+    """Check the title offset by comparing chapter openings.
+
+    For the first n_check chapters in the selected range, fetch the
+    matching wuxiaworld chapter body and compare its opening lines with
+    the novellunar text. The same chapter is the same translation on both
+    sites, so the openings should match closely; a wrong offset pairs
+    different chapters and the openings diverge.
+
+    Returns True if the offset checks out, False if it looks wrong, None
+    if it could not be checked (e.g. the wuxiaworld bodies are gated for
+    this session, or the novellunar text could not be fetched).
+    """
+    import difflib
+
+    selected = [c for c in chapters
+                if (start is None or c[0] >= start)
+                and (end is None or c[0] <= end)][:n_check]
+    checked = 0
+    for number, _nl_title in selected:
+        key = novel_mod.chapter_key(slug, number)
+        cached = novel_mod.load_cached(cache_dir, key) if cache_dir else None
+        if cached:
+            nl_text = cached["text"]
+        else:
+            try:
+                nl_text = novel_mod.get_chapter_text(session, slug, number)
+            except Exception as e:
+                print(f"    offset check: novellunar chapter {number} "
+                      f"unavailable ({e})", file=sys.stderr)
+                return None
+            if not nl_text:
+                return None
+        wuxia_number = number + title_offset
+        if wuxia_number < 0:
+            continue
+        try:
+            _title, wx_text = wuxia_text_mod.get_chapter(
+                session, wuxia_slug, wuxia_prefix, wuxia_number,
+                wuxia_novel_url)
+        except Exception as e:
+            print(f"    offset check: wuxiaworld chapter {wuxia_number} "
+                  f"unavailable ({e})", file=sys.stderr)
+            return None
+        if not wx_text:
+            # Body gated for this session (recent chapters) — cannot check.
+            print(f"    offset check: wuxiaworld chapter {wuxia_number} "
+                  f"body is gated, skipping")
+            continue
+        ratio = difflib.SequenceMatcher(
+            None, _opening(nl_text), _opening(wx_text)).ratio()
+        print(f"    offset check: novellunar {number} vs wuxiaworld "
+              f"{wuxia_number}: opening similarity {ratio:.2f}")
+        checked += 1
+        if ratio < threshold:
+            return False
+        polite_sleep(min_delay, max_delay)
+    if not checked:
+        return None
+    return True
+
+
 def build_epub(slug, wuxia_slug, chapters, session, out_path, book_title,
                min_delay, max_delay, start, end, title_offset,
                meta=None, cover_bytes=None, cache_dir=None,
@@ -579,6 +653,10 @@ def main():
     ap.add_argument("--end", type=float, default=None, help="Last novellunar chapter number")
     ap.add_argument("--title-offset", type=int, default=-1,
                     help="Wuxia chapter number = novellunar number + offset (default: -1)")
+    ap.add_argument("--no-offset-check", action="store_true",
+                    help="Skip verifying --title-offset by comparing the "
+                         "opening lines of the first 2 chapters between "
+                         "novellunar and wuxiaworld (default: verify)")
     ap.add_argument("--min-delay", type=float, default=2.0,
                     help="Minimum seconds between requests (default: 2.0)")
     ap.add_argument("--max-delay", type=float, default=4.0,
@@ -746,6 +824,27 @@ def main():
             sys.exit(1)
     if args.browser and args.auth:
         print("  --browser takes precedence over --auth for tail chapters")
+
+    if not args.no_offset_check:
+        print("Verifying title offset against chapter text ...")
+        verdict = verify_title_offset(
+            session, slug, args.wuxia_slug, wuxia_prefix, chapters,
+            args.title_offset, wuxia_novel_url, cache_dir,
+            args.min_delay, args.max_delay,
+            start=args.start, end=args.end)
+        if verdict is False:
+            print("  title offset looks WRONG: the wuxiaworld chapter "
+                  "bodies do not match the novellunar text, so the titles "
+                  "would be misaligned — stopping. Try neighbouring "
+                  "--title-offset values, or pass --no-offset-check to "
+                  "proceed anyway.", file=sys.stderr)
+            sys.exit(1)
+        if verdict is None:
+            print("  could not verify the offset (wuxiaworld bodies gated "
+                  "or novellunar text unavailable) — continuing with "
+                  f"--title-offset {args.title_offset}")
+        else:
+            print("  offset verified: chapter openings match")
 
     title = args.title or meta.get("title") or slug.replace("-", " ").title()
     out = args.output or f"{slug}.epub"

@@ -25,7 +25,10 @@ it relies on was verified for that novel only.
   `--title-offset`. The default `-1` was verified for Soul Land 5
   (novellunar chapter 1 has the same text as wuxiaworld chapter 0,
   "Prologue"). **For any other novel, verify the offset first** with a
-  2-chapter test and diff the text.
+  2-chapter test and diff the text. The script also verifies the offset
+  itself before building: it compares the opening lines of the first two
+  chapters' wuxiaworld bodies against the novellunar text and stops if
+  they don't match (pass `--no-offset-check` to skip).
 - Tail chapters: if novellunar stops before wuxiaworld does (Soul Land 5:
   novellunar ends at 1101 = wuxiaworld 1100, wuxiaworld goes to 1183),
   pass `--auth` with exported wuxiaworld login cookies and the script

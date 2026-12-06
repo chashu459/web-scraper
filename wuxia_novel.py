@@ -22,7 +22,10 @@ How it works:
 
 Known limitation: the newest/final chapter of an ongoing novel may be
 login-gated on the site. Gated chapters are skipped and reported at the
-end of the run.
+end of the run. The same goes for teaser chapters — locked chapters whose
+page only shows a short preview and whose title ends with "(Teaser)":
+their preview text is NOT pulled into the EPUB; they are listed at the
+end so they can be unlocked on the site and filled in with a re-run.
 
 Politeness: requests are sequential with a random delay between them
 (default 2–4s), one browser user agent is used for the whole run, headers
@@ -53,6 +56,7 @@ GATED_MARKERS = (
     "sign up to continue",
     "unlock free chapters",
 )
+TEASER_SUFFIX = re.compile(r"\s*\(Teaser\)\s*$", re.I)
 
 
 def slug_from_url(url):
@@ -227,6 +231,8 @@ def build_epub(slug, total, prefix, session, out_path, book_title,
     novel_url = f"{BASE}/novel/{slug}"
     toc = []
     n_cached = n_fresh = n_dupes = n_gated = 0
+    teaser_chapters = []  # (number, clean title) — preview only, not pulled
+    gated_chapters = []  # (number, title) — login-gated, no text at all
     seen_hashes = {}
     for i, number in enumerate(numbers, 1):
         chapter_url = f"{novel_url}/{prefix}{number}"
@@ -236,6 +242,18 @@ def build_epub(slug, total, prefix, session, out_path, book_title,
         if cached:
             text = cached["text"]
             title = cached.get("title") or title
+            if TEASER_SUFFIX.search(title):
+                # Stale preview cached by an older run: drop it so it can
+                # be re-fetched in full once unlocked, and report it.
+                print(f"[{i}/{len(numbers)}] chapter {number}: teaser "
+                      f"chapter in cache, skipped", file=sys.stderr)
+                teaser_chapters.append(
+                    (number, TEASER_SUFFIX.sub("", title).strip()))
+                try:
+                    os.remove(cache_path(cache_dir, key))
+                except OSError:
+                    pass
+                continue
             print(f"[{i}/{len(numbers)}] chapter {number}: from cache")
             n_cached += 1
         else:
@@ -246,9 +264,18 @@ def build_epub(slug, total, prefix, session, out_path, book_title,
             except Exception as e:
                 print(f"    failed: {e}", file=sys.stderr)
                 continue
+            if TEASER_SUFFIX.search(title):
+                print("    teaser chapter (preview only), skipped",
+                      file=sys.stderr)
+                teaser_chapters.append(
+                    (number, TEASER_SUFFIX.sub("", title).strip()))
+                polite_sleep(min_delay, max_delay)
+                continue
             if text is None:
                 print("    login-gated or no text, skipped", file=sys.stderr)
+                gated_chapters.append((number, title))
                 n_gated += 1
+                polite_sleep(min_delay, max_delay)
                 continue
             if cache_dir:
                 save_cached(cache_dir, key, number, title, text)
@@ -281,9 +308,21 @@ def build_epub(slug, total, prefix, session, out_path, book_title,
     stats = f"{n_fresh} downloaded, {n_cached} from cache"
     if n_dupes:
         stats += f", {n_dupes} duplicates skipped"
+    if teaser_chapters:
+        stats += f", {len(teaser_chapters)} teaser (skipped)"
     if n_gated:
         stats += f", {n_gated} login-gated (skipped)"
     print(f"Saved {len(toc)} chapter(s) to {out_path} ({stats})")
+    if teaser_chapters:
+        print("Teaser chapters (preview only — unlock on the site and "
+              "re-run to fill them in):")
+        for n, t in teaser_chapters:
+            print(f"  chapter {n}: {t}")
+    if gated_chapters:
+        print("Login-gated chapters (no text — unlock on the site and "
+              "re-run to fill them in):")
+        for n, t in gated_chapters:
+            print(f"  chapter {n}: {t}")
     return True
 
 

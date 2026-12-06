@@ -46,16 +46,23 @@ outside cookies), use --browser instead: the script opens a real Chromium
 window with a persistent profile (./.wuxia-profile/); log in to wuxiaworld
 manually once in that window and press Enter in the terminal. The login is
 remembered, so later runs just work — add --headless once the login is
-saved to hide the window.
+saved to hide the window. --browser also clears novellunar's Cloudflare
+check first (same browser pause as novel.py, profile
+./.novellunar-profile/), so one flag covers both sites.
 
 Blocked by a captcha? novellunar.com sits behind Cloudflare, which sometimes
-challenges script traffic (HTTP 403). Two workarounds, combinable:
+challenges script traffic (HTTP 403). Three workarounds, combinable:
   1. Solve the challenge once in your real browser (open the novel page and
      click through "Verify you are human"), then export cookies with
      Cookie-Editor and pass them via --cookies. The cf_clearance cookie lets
      the script's requests through.
   2. Pass --impersonate chrome (needs: pip install curl_cffi) so the
      script's TLS fingerprint looks like real Chrome instead of Python.
+  3. Pass --browser: the script opens the novel page in a real Chromium
+     window, pauses so you can clear the check by hand, then copies the
+     browser's cookies and user agent into the requests session and
+     downloads over plain HTTP. This is novel.py's
+     solve_challenge_via_browser, reused directly (no copy).
 Keep the polite delays — hammering a challenged IP can extend the block.
 
 Resuming: novellunar chapter text is cached in ./.cache/<slug>/ (the same
@@ -610,12 +617,22 @@ def main():
                          "(the API endpoint can be bot-blocked while chapter "
                          "pages still work; empty chapters are skipped)")
     ap.add_argument("--browser", action="store_true",
-                    help="Fetch tail chapters through a real Chromium window "
-                         "(persistent profile). Log in to wuxiaworld manually "
-                         "once in the window; the login is remembered. Use "
-                         "instead of --auth when cookie export doesn't work.")
+                    help="Clear novellunar's Cloudflare check in a real "
+                         "Chromium window first (persistent profile, "
+                         "default: ./.novellunar-profile/), then download "
+                         "over plain HTTP using the browser's cookies; also "
+                         "fetches tail chapters through a real Chromium "
+                         "window (profile ./.wuxia-profile/). Log in to "
+                         "wuxiaworld manually once in the window; the login "
+                         "is remembered. Use instead of --auth when cookie "
+                         "export doesn't work.")
+    ap.add_argument("--novellunar-profile", default="./.novellunar-profile/",
+                    metavar="DIR",
+                    help="Browser profile directory for the --browser "
+                         "Cloudflare step (default: ./.novellunar-profile/)")
     ap.add_argument("--wuxia-profile", default=None, metavar="DIR",
-                    help="Browser profile directory (default: ./.wuxia-profile/)")
+                    help="Browser profile directory for the --browser tail "
+                         "step (default: ./.wuxia-profile/)")
     ap.add_argument("--headless", action="store_true",
                     help="With --browser, run the browser headless (only "
                          "after the login is already saved in the profile)")
@@ -635,6 +652,25 @@ def main():
             print(f"  loaded {n} cookies from {args.cookies}")
         except Exception as e:
             print(f"  --cookies failed: {e}", file=sys.stderr)
+            sys.exit(1)
+    if args.browser:
+        # Same browser pause as novel.py: clear novellunar's Cloudflare
+        # check in a real Chromium window, then reuse its cookies and
+        # user agent for the plain-HTTP download. Reuses
+        # novel.solve_challenge_via_browser directly — no copy.
+        print("Solving the Cloudflare challenge in a real browser ...")
+        try:
+            ok = novel_mod.solve_challenge_via_browser(
+                session, args.url, args.novellunar_profile,
+                headed=not args.headless)
+        except RuntimeError as e:
+            print(f"  browser step failed: {e}", file=sys.stderr)
+            sys.exit(1)
+        if not ok:
+            print("  the browser step did not clear the block. Re-run "
+                  "without --headless and clear the check by hand, or "
+                  "pass --cookies with an exported cf_clearance cookie.",
+                  file=sys.stderr)
             sys.exit(1)
     cache_dir = args.cache_dir or os.path.join(".cache", slug)
     title_cache_dir = (args.title_cache_dir

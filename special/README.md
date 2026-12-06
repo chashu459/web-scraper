@@ -60,4 +60,8 @@ in once manually and press Enter. Later runs reuse the saved login (add
 (HTTP 403). Either solve the challenge once in your real browser and pass
 the cookies via `--cookies` (the `cf_clearance` cookie lets requests
 through), or pass `--impersonate chrome` (needs `pip install curl_cffi`).
-Keep the polite delays — hammering a challenged IP extends the block.
+Or pass `--browser`: it opens the novel page in a real Chromium window,
+pauses so you can clear the check by hand, then copies the browser's
+cookies and user agent into the requests session — the same browser pause
+as `novel.py`, reused directly. Keep the polite delays — hammering a
+challenged IP extends the block.

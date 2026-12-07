@@ -10,11 +10,22 @@ extra flags straight through untouched. When the URL isn't enough on its own
 (e.g. a WordPress blog home page instead of its chapter-list page), it asks
 for the missing piece before running anything.
 
+--browser works per site: for a novellunar URL it clears the Cloudflare
+check in a real browser first (novel.py); for a wuxiaworld URL it logs in
+to wuxiaworld in a real browser first, so locked chapters come back in
+full instead of as teasers (wuxia_novel.py). Webnovel already drives a
+real browser, and the other adapters have no login step, so --browser is
+refused for those with a plain message.
+
 Options:
     -y, --yes        never prompt; fail instead if input is missing
                      (for scripts and cron)
     --adapter NAME   force an adapter: novel, wuxia, webnovel, wp,
                      shadowslave, akknovel
+    --browser        log in / clear the site check in a real Chromium
+                     window first (novellunar and wuxiaworld only;
+                     --browser-profile DIR picks the profile,
+                     --headless hides the window)
     --dry-run        print what would run, without running it
 
 Examples:
@@ -70,6 +81,17 @@ ADAPTERS = {
 }
 
 CHAPTER_LIST_HINTS = ("chapter", "toc", "contents", "list", "index")
+
+# Adapters that understand --browser (each in its own way — see the module
+# docstring). The rest get a plain refusal instead of an adapter error.
+BROWSER_ADAPTERS = {"novel", "wuxia"}
+BROWSER_REFUSALS = {
+    "webnovel": "webnovel already drives a real browser, so --browser "
+                "is not needed",
+    "wp": "the WordPress adapter has no login step",
+    "shadowslave": "the Shadow Slave adapter has no login step",
+    "akknovel": "the akknovel adapter has no login step",
+}
 
 
 class GrabError(Exception):
@@ -175,6 +197,14 @@ def main(argv=None):
                     help="never prompt; fail if input is missing")
     ap.add_argument("--adapter", choices=list(ADAPTERS),
                     help="force an adapter instead of detecting from the URL")
+    ap.add_argument("--browser", action="store_true",
+                    help="log in / clear the site check in a real Chromium "
+                         "window first (novellunar and wuxiaworld only)")
+    ap.add_argument("--browser-profile", default=None, metavar="DIR",
+                    help="browser profile directory for --browser "
+                         "(each adapter has its own default)")
+    ap.add_argument("--headless", action="store_true",
+                    help="run the --browser window headless")
     ap.add_argument("--dry-run", action="store_true",
                     help="print what would run, without running it")
     args, extra = ap.parse_known_args(argv)
@@ -185,9 +215,26 @@ def main(argv=None):
         print(f"grab: {e}", file=sys.stderr)
         return 2
 
+    browser_flags = []
+    if args.browser or args.browser_profile is not None or args.headless:
+        if not args.browser:
+            print("grab: --browser-profile/--headless need --browser",
+                  file=sys.stderr)
+            return 2
+        if name not in BROWSER_ADAPTERS:
+            print(f"grab: --browser is not supported for {name}: "
+                  f"{BROWSER_REFUSALS.get(name, 'no login step')}",
+                  file=sys.stderr)
+            return 2
+        browser_flags = ["--browser"]
+        if args.browser_profile:
+            browser_flags += ["--browser-profile", args.browser_profile]
+        if args.headless:
+            browser_flags += ["--headless"]
+
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                           ADAPTERS[name]["script"])
-    cmd = [sys.executable, script, url] + extra
+    cmd = [sys.executable, script, url] + browser_flags + extra
     print(f"grab: {name} -> {' '.join(cmd)}")
     if args.dry_run:
         return 0

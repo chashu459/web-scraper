@@ -6,6 +6,7 @@ Usage:
         [-o book.epub] [--start 0] [--end 50]
         [--min-delay 2] [--max-delay 4] [--no-cover] [--no-meta]
         [--cache-dir DIR] [--refresh] [--no-dedup]
+        [--browser] [--browser-profile DIR] [--headless]
 
 Resuming: downloaded chapters are cached in ./.cache/<slug>/ (as JSON), so
 interrupting the run and starting it again only fetches what is missing.
@@ -26,6 +27,13 @@ end of the run. The same goes for teaser chapters — locked chapters whose
 page only shows a short preview and whose title ends with "(Teaser)":
 their preview text is NOT pulled into the EPUB; they are listed at the
 end so they can be unlocked on the site and filled in with a re-run.
+
+Pass --browser to log in first: the script opens wuxiaworld in a real
+Chromium window (persistent profile, default ./.wuxia-profile/), pauses
+so you can log in by hand, then copies the browser's session into the
+download — locked/teaser chapters then come back in full instead of as
+previews. (Same browser pause as novel.py's --browser, but for login
+rather than a Cloudflare check.)
 
 Politeness: requests are sequential with a random delay between them
 (default 2–4s), one browser user agent is used for the whole run, headers
@@ -48,6 +56,8 @@ from bs4 import BeautifulSoup
 from ebooklib import epub
 from PIL import Image
 
+import novel as novel_mod
+import scrape as scrape_mod
 from scrape import chapter_html, fetch_with_retry, polite_sleep
 
 BASE = "https://www.wuxiaworld.com"
@@ -212,6 +222,115 @@ def get_chapter(session, chapter_url, novel_url):
     return title, (text or None)
 
 
+def login_via_browser(session, profile_dir, headed=True):
+    """Log in to wuxiaworld in a real browser, then reuse its session.
+
+    Opens the daily-rewards page in a persistent Chromium (the profile
+    remembers the login, so this is a first-run step). Pauses so the user
+    can log in by hand in the visible window, then copies the browser's
+    cookies and user agent into the requests session, so the bulk download
+    still runs over fast plain HTTP — now logged in, so locked/teaser
+    chapters come back in full instead of as previews.
+
+    Returns True if the browser looks logged in after the pause, False
+    otherwise. Raises RuntimeError if no usable browser is found.
+    """
+    import asyncio
+    import threading
+    from playwright.async_api import async_playwright
+
+    async def _logged_in(page):
+        # Any failure to load or inspect the page means "cannot confirm
+        # logged in" — never report True on an unknown state, or the run
+        # would silently proceed anonymously and pull teasers again.
+        try:
+            await page.goto(f"{BASE}/manage/subscriptions/daily-rewards",
+                            timeout=60000, wait_until="domcontentloaded")
+        except Exception as e:
+            print(f"  rewards page failed to load: {e}", file=sys.stderr)
+            return False
+        try:
+            await page.wait_for_load_state("networkidle", timeout=15000)
+        except Exception:
+            pass
+        if "login" in page.url.lower():
+            return False
+        try:
+            return await page.query_selector('input[type="password"]') is None
+        except Exception:
+            return False
+
+    async def _run():
+        async with async_playwright() as pw:
+            # Shared launcher from novel.py (persistent Chromium + the
+            # usual stealth flags); the name says novellunar, the browser
+            # doesn't care which site it opens.
+            ctx = await novel_mod._launch_novellunar_context(
+                pw, profile_dir, headed)
+            try:
+                page = await ctx.new_page()
+                logged_in = await _logged_in(page)
+                if headed:
+                    if logged_in:
+                        print("  You look logged in already.")
+                    else:
+                        print("  You don't look logged in to wuxiaworld yet.")
+                    print("  Use the browser window to log in to wuxiaworld "
+                          "if needed (first run only — the profile remembers "
+                          "it).")
+                    loop = asyncio.get_running_loop()
+                    await loop.run_in_executor(
+                        None, input,
+                        "Press Enter here when ready to continue... ")
+                    logged_in = await _logged_in(page)
+                elif not logged_in:
+                    print("  Warning: you don't look logged in, but the "
+                          "browser is headless — re-run without --headless "
+                          "to log in first.", file=sys.stderr)
+                try:
+                    ua = await page.evaluate("navigator.userAgent")
+                except Exception:
+                    ua = None
+                try:
+                    cookies = await ctx.cookies()
+                except Exception:
+                    cookies = []
+                n = 0
+                for c in cookies:
+                    try:
+                        kw = {"path": c.get("path") or "/"}
+                        if c.get("domain"):
+                            kw["domain"] = c["domain"]
+                        session.cookies.set(c["name"], c.get("value", ""), **kw)
+                        n += 1
+                    except Exception:
+                        continue
+                print(f"  copied {n} cookie(s) from the browser")
+                if ua:
+                    scrape_mod._SESSION_UA = ua
+                    print("  using the browser's user agent for requests")
+                return logged_in
+            finally:
+                await ctx.close()
+
+    try:
+        asyncio.get_running_loop()
+        in_loop = True
+    except RuntimeError:
+        in_loop = False
+    if in_loop:
+        box = {}
+
+        def target():
+            box["result"] = asyncio.run(_run())
+
+        th = threading.Thread(target=target)
+        th.start()
+        th.join()
+        return box["result"]
+    return asyncio.run(_run())
+
+
 def build_epub(slug, total, prefix, session, out_path, book_title,
                min_delay, max_delay, start, end, meta=None,
                cover_bytes=None, cache_dir=None, refresh=False,
@@ -348,6 +467,19 @@ def main():
                     help="Ignore the cache and re-download everything")
     ap.add_argument("--no-dedup", action="store_true",
                     help="Keep chapters with identical text (default: skip duplicates)")
+    ap.add_argument("--browser", action="store_true",
+                    help="Log in to wuxiaworld in a real Chromium window "
+                         "(persistent profile) first, then download over "
+                         "plain HTTP using the browser's session — locked "
+                         "chapters come back in full instead of as teasers")
+    ap.add_argument("--browser-profile", default="./.wuxia-profile/",
+                    metavar="DIR",
+                    help="Browser profile directory for --browser "
+                         "(default: ./.wuxia-profile/)")
+    ap.add_argument("--headless", action="store_true",
+                    help="Run the --browser window headless (no manual "
+                         "login possible — only useful once the profile is "
+                         "already logged in)")
     args = ap.parse_args()
 
     slug = slug_from_url(args.url)
@@ -386,6 +518,22 @@ def main():
     out = args.output or f"{slug}.epub"
     if not out.endswith(".epub"):
         out += ".epub"
+
+    if args.browser:
+        print("Logging in to wuxiaworld in a real browser ...")
+        try:
+            logged_in = login_via_browser(session, args.browser_profile,
+                                          headed=not args.headless)
+        except RuntimeError as e:
+            print(f"  browser step failed: {e}", file=sys.stderr)
+            sys.exit(1)
+        if not logged_in:
+            print("  the browser still doesn't look logged in — re-run "
+                  "without --headless and log in by hand, or run without "
+                  "--browser (locked chapters will be skipped).",
+                  file=sys.stderr)
+            sys.exit(1)
+        print("  logged in — locked chapters should now come back in full")
 
     ok = build_epub(slug, total, prefix, session, out, title,
                     args.min_delay, args.max_delay,

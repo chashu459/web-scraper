@@ -35,10 +35,10 @@ akknovel.com, and WordPress translation blogs. Webnovel needs Playwright (it
 blocks plain HTTP clients): `./.venv/bin/pip install playwright` then
 `./.venv/bin/playwright install chromium`. `--browser` logs in / clears the
 site check in a real Chromium window first — for novellunar URLs it clears
-the Cloudflare check, for wuxiaworld URLs it logs in to wuxiaworld so
-locked chapters come back in full instead of as teasers (other adapters
-refuse it). See `grab.py --help`, or `grab.py --dry-run <url>` to preview
-what it would run.
+the Cloudflare check, for wuxiaworld URLs it logs in to wuxiaworld and
+fetches locked chapters through the live browser, so they come back in
+full instead of as teasers (other adapters refuse it). See `grab.py --help`,
+or `grab.py --dry-run <url>` to preview what it would run.
 
 ## Scripts
 

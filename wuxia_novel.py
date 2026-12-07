@@ -7,6 +7,7 @@ Usage:
         [--min-delay 2] [--max-delay 4] [--no-cover] [--no-meta]
         [--cache-dir DIR] [--refresh] [--no-dedup]
         [--browser] [--browser-profile DIR] [--headless]
+        [--wait-for-full-text]
 
 Resuming: downloaded chapters are cached in ./.cache/<slug>/ (as JSON), so
 interrupting the run and starting it again only fetches what is missing.
@@ -35,6 +36,13 @@ Free chapters still download over fast plain HTTP; locked chapters are
 fetched through the live browser page instead, which sees the full text
 when logged in. (Copying the browser's cookies into requests alone does
 not authenticate chapter bodies — the browser itself has to fetch them.)
+
+During a free-chapter event the page first renders the teaser, then
+swaps in the full text a second or two later (client-side replacement —
+the server HTML only ever has the teaser). Pass --wait-for-full-text to
+wait for that swap on browser-fetched chapters before reading the page
+(up to 12s per locked chapter); without it the browser fetch reads the
+page as soon as the heading appears and can snapshot the teaser.
 
 Politeness: requests are sequential with a random delay between them
 (default 2–4s), one browser user agent is used for the whole run, headers
@@ -282,14 +290,17 @@ class WuxiaBrowser:
 
     One more wrinkle: free-chapter pages first render the teaser, then
     swap in the full text a second or two later (client-side replacement
-    — the server HTML only ever has the teaser). fetch_chapter therefore
-    waits for the swap before reading the page; a chapter whose heading
-    keeps its "(Teaser)" suffix after the wait is genuinely still locked.
+    — the server HTML only ever has the teaser). fetch_chapter waits for
+    the swap only when wait_for_full_text is set (--wait-for-full-text):
+    it polls the heading until its "(Teaser)" suffix disappears. A
+    chapter whose heading keeps the suffix after the wait is genuinely
+    still locked.
     """
 
-    def __init__(self, profile_dir, headed=True):
+    def __init__(self, profile_dir, headed=True, wait_for_full_text=False):
         from playwright.sync_api import sync_playwright
         self.headed = headed
+        self.wait_for_full_text = wait_for_full_text
         self._pw = sync_playwright().start()
         try:
             self.ctx = _launch_wuxia_browser(self._pw, profile_dir, headed)
@@ -400,7 +411,8 @@ class WuxiaBrowser:
                                         timeout=20000)
         except Exception:
             pass
-        self._wait_for_full_text()
+        if self.wait_for_full_text:
+            self._wait_for_full_text()
         return parse_chapter_page(self.page.content())
 
     def close(self):
@@ -580,7 +592,16 @@ def main():
                     help="Run the --browser window headless (no manual "
                          "login possible — only useful once the profile is "
                          "already logged in)")
+    ap.add_argument("--wait-for-full-text", action="store_true",
+                    help="With --browser: on browser-fetched chapters, "
+                         "wait for the page to swap the teaser for the "
+                         "full text before reading it (up to 12s per "
+                         "locked chapter). Use during a free-chapter "
+                         "event, when the full text loads a second or "
+                         "two after the teaser renders")
     args = ap.parse_args()
+    if args.wait_for_full_text and not args.browser:
+        ap.error("--wait-for-full-text needs --browser")
 
     slug = slug_from_url(args.url)
     session = requests.Session()
@@ -624,7 +645,8 @@ def main():
         print("Logging in to wuxiaworld in a real browser ...")
         try:
             browser = WuxiaBrowser(args.browser_profile,
-                                   headed=not args.headless)
+                                   headed=not args.headless,
+                                   wait_for_full_text=args.wait_for_full_text)
             logged_in = browser.login()
         except RuntimeError as e:
             print(f"  browser step failed: {e}", file=sys.stderr)
@@ -639,6 +661,9 @@ def main():
         browser.copy_session(session)
         print("  logged in — the browser stays open; locked chapters will "
               "be fetched through it")
+        if args.wait_for_full_text:
+            print("  waiting for the full text to load on browser-fetched "
+                  "chapters (free-chapter event mode)")
 
     try:
         ok = build_epub(slug, total, prefix, session, out, title,

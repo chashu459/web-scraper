@@ -279,6 +279,12 @@ class WuxiaBrowser:
     ...) — copying cookies into requests alone does NOT authenticate
     chapter bodies: a logged-in browser shows full text where the same
     session over plain HTTP only gets the teaser.
+
+    One more wrinkle: free-chapter pages first render the teaser, then
+    swap in the full text a second or two later (client-side replacement
+    — the server HTML only ever has the teaser). fetch_chapter therefore
+    waits for the swap before reading the page; a chapter whose heading
+    keeps its "(Teaser)" suffix after the wait is genuinely still locked.
     """
 
     def __init__(self, profile_dir, headed=True):
@@ -360,6 +366,30 @@ class WuxiaBrowser:
             scrape_mod._SESSION_UA = ua
             print("  using the browser's user agent for requests")
 
+    def _wait_for_full_text(self, timeout_ms=12000):
+        """Wait for the teaser-to-full-text swap, if one is coming.
+
+        Free-chapter pages render the teaser first, then replace it with
+        the full text a second or two later (sometimes up to ~10s).
+        Polls the heading until its "(Teaser)" suffix disappears, or the
+        timeout expires. Returns True if the swap happened (or the heading
+        never had the suffix); False if it is still a teaser — genuinely
+        still locked.
+        """
+        import time
+        deadline = time.monotonic() + timeout_ms / 1000
+        while time.monotonic() < deadline:
+            try:
+                heading = self.page.query_selector(
+                    'h4[data-testid="heading"]')
+                text = heading.inner_text() if heading else ""
+            except Exception:
+                return False
+            if heading and "(Teaser)" not in text:
+                return True
+            self.page.wait_for_timeout(500)
+        return False
+
     def fetch_chapter(self, chapter_url):
         """Fetch one chapter page through the live browser; return
         (title, text) exactly as get_chapter does. text is None when the
@@ -370,6 +400,7 @@ class WuxiaBrowser:
                                         timeout=20000)
         except Exception:
             pass
+        self._wait_for_full_text()
         return parse_chapter_page(self.page.content())
 
     def close(self):

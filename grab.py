@@ -21,7 +21,7 @@ Options:
     -y, --yes        never prompt; fail instead if input is missing
                      (for scripts and cron)
     --adapter NAME   force an adapter: novel, wuxia, webnovel, wp,
-                     shadowslave, akknovel
+                     shadowslave, akknovel, storyseedling
     --browser        log in / clear the site check in a real Chromium
                      window first (novellunar and wuxiaworld only;
                      --browser-profile DIR picks the profile,
@@ -78,6 +78,12 @@ ADAPTERS = {
         "patterns": [r"(^|\.)akknovel\.com$"],
         "blurb": "akknovel.com series page",
     },
+    "storyseedling": {
+        "script": "storyseedling.py",
+        "site": "storyseedling.com",
+        "patterns": [r"(^|\.)storyseedling\.com$"],
+        "blurb": "storyseedling.com series page",
+    },
 }
 
 CHAPTER_LIST_HINTS = ("chapter", "toc", "contents", "list", "index")
@@ -91,6 +97,7 @@ BROWSER_REFUSALS = {
     "wp": "the WordPress adapter has no login step",
     "shadowslave": "the Shadow Slave adapter has no login step",
     "akknovel": "the akknovel adapter has no login step",
+    "storyseedling": "the storyseedling adapter has no login step",
 }
 
 

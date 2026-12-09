@@ -31,7 +31,7 @@ anything missing (like a chapter-list URL for WordPress blogs):
 ```
 
 `grab.py` handles novellunar, wuxiaworld, webnovel, shadowslave.space,
-akknovel.com, and WordPress translation blogs. Webnovel needs Playwright (it
+akknovel.com, storyseedling.com, and WordPress translation blogs. Webnovel needs Playwright (it
 blocks plain HTTP clients): `./.venv/bin/pip install playwright` then
 `./.venv/bin/playwright install chromium`. `--browser` logs in / clears the
 site check in a real Chromium window first — for novellunar URLs it clears
@@ -60,6 +60,11 @@ untouched:
 - **`akknovel.py`** — akknovel.com: any series page as one EPUB; the
   chapter list comes from the series page's `div#chapters`, chapter text
   from each page's server-rendered `<article id="chapter-content">`.
+- **`storyseedling.py`** — storyseedling.com: any series page as one
+  EPUB; chapter text comes from the site's WordPress REST API
+  (`?rest_route=`, URL-encoded route) instead of the chapter pages,
+  whose text is obfuscated behind a custom webfont — see its section
+  below.
 - **`wp_novel.py`** — WordPress translation blogs (e.g.
   bluesilvertranslations): takes the blog's **chapter-list page** URL
   (grab.py will ask for it if you give the blog home page); chapter text
@@ -210,6 +215,31 @@ server-rendered `<article id="chapter-content">`. Site chapter titles like
 "Ch.1 Enter the Palace with a Decree" become "Chapter 1: Enter the Palace
 with a Decree" in the book. Plain HTTP works — no login, cookies, or
 browser needed.
+
+### storyseedling.py — storyseedling.com novel to EPUB
+
+```bash
+./.venv/bin/python storyseedling.py https://storyseedling.com/series/22874/ [-o <slug>.epub]
+    [--start N] [--end N] [--min-delay 2] [--max-delay 4]
+    [--title "Title"] [--no-cover] [--no-meta]
+```
+
+Same options as `novel.py` (see its table above), with the cache in
+`./.cache/storyseedling-<slug>/`. The chapter pages are deliberately
+obfuscated — every letter is swapped for a CJK character and a custom
+webfont draws it back as Latin, so the page text reads as garbage to a
+scraper — but the site's WordPress REST API serves the same chapters as
+clean Latin text, so this script uses that instead: series meta from
+`/wp/v2/series/<id>`, chapters from `/wp/v2/chapter?parent=<id>` in
+`id` order (the table-of-contents order; date order is not reliable).
+The API is reached via `?rest_route=` with the route URL-encoded — the
+plain `/wp-json/` path is Cloudflare-blocked, and a literal (unencoded)
+`rest_route` value 404s to the homepage HTML. The list response already
+carries each chapter's full text, so a whole novel is a handful of
+paginated requests rather than one per chapter. Footnote tooltips keep
+only their visible label text; the anti-scraping watermark on the
+rendered pages is not in the API content. Plain HTTP works — no login,
+cookies, or browser needed.
 
 ### special/novel_wuxia.py — novellunar text with wuxiaworld titles
 

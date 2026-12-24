@@ -63,7 +63,8 @@ ADAPTERS = {
     "wp": {
         "script": "wp_novel.py",
         "site": "*.wordpress.com",
-        "patterns": [r"(^|\.)wordpress\.com$"],
+        "patterns": [r"(^|\.)wordpress\.com$",
+                     r"(^|\.)infinitenoveltranslations\.net$"],
         "blurb": "WordPress translation blog chapter-list page",
     },
     "shadowslave": {
@@ -178,7 +179,11 @@ def resolve(url, adapter_override=None, no_prompt=False,
         raise GrabError(f"unknown adapter '{name}' "
                         f"(choose from: {', '.join(ADAPTERS)})")
 
-    if name == "wp" and not looks_like_chapter_list(url):
+    if (name == "wp" and not looks_like_chapter_list(url)
+            and urlparse(url).path.strip("/") == ""):
+        # A blog home page has no chapter list; a novel page on a
+        # self-hosted blog (e.g. infinitenoveltranslations.net/<novel>/)
+        # is the chapter list, so only prompt for the bare home page.
         print("WordPress blogs need their chapter-list page, and this URL "
               "doesn't look like one.")
         url = ask("Chapter-list page URL (usually <blog>/chapter-list/): ",

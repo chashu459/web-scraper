@@ -66,9 +66,11 @@ untouched:
   whose text is obfuscated behind a custom webfont — see its section
   below.
 - **`wp_novel.py`** — WordPress translation blogs (e.g.
-  bluesilvertranslations): takes the blog's **chapter-list page** URL
-  (grab.py will ask for it if you give the blog home page); chapter text
-  comes from the embedded Google Docs each post links to.
+  bluesilvertranslations, infinitenoveltranslations.net): takes the
+  blog's **chapter-list page** URL (grab.py will ask for it if you give
+  the blog home page); chapter text comes from the embedded Google Docs
+  each post links to, or from the post's own paragraphs when the blog
+  carries the text inline.
 
 **Articles:**
 
@@ -475,9 +477,13 @@ browser path). Supports `--cookies` and `--impersonate` like the scrapers.
 | `--dry-run` | List chapters that would be downloaded, then exit |
 
 How it works: the chapter-list page's volume sections are parsed in order
-(if the page repeats the list, the last complete listing wins); each
-chapter post's Google Docs link is followed and the published doc's
-paragraphs extracted. Volumes become sections in the book's table of
+(if the page repeats the list, the last complete listing wins) — both
+`<p>` heading + `<ul>` lists and Shortcodes Ultimate spoiler sections
+(`.su-spoiler`, as on infinitenoveltranslations.net, where the novel page
+itself is the chapter list). Each chapter post's Google Docs link is
+followed and the published doc's paragraphs extracted; posts without a
+Google Docs embed fall back to their own inline paragraphs, minus the
+prev/next nav paragraphs. Volumes become sections in the book's table of
 contents. Same politeness rules as `novel.py` (random delays, backoff on
 rate limits), plus the same chapter cache for resumable runs. Cache files
 are keyed by chapter slug plus a hash of the full URL, so generic slugs

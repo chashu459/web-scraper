@@ -3,12 +3,17 @@
 
 Built for blogs like bluesilvertranslations.wordpress.com whose chapter list
 page groups chapter links under volume headings, and whose chapter posts
-embed the text via Google Docs ("Direct link" iframes).
+embed the text via Google Docs ("Direct link" iframes). Also handles
+self-hosted blogs like infinitenoveltranslations.net, whose novel page
+groups chapter links in Shortcodes Ultimate spoiler sections
+(.su-spoiler) and whose chapter posts carry the text inline as plain
+paragraphs.
 
 Usage:
     python wp_novel.py https://bluesilvertranslations.wordpress.com/chapter-list/ \\
         [-o book.epub] [--start 1] [--end 50]
         [--min-delay 2] [--max-delay 4] [--gdoc-delay 5] [--no-dedup]
+    python wp_novel.py https://infinitenoveltranslations.net/summoned-slaughterer/
 
 Resuming: downloaded chapters are cached in ./.cache/<site>/, so rerunning
 picks up where it left off. See README.md for details.
@@ -30,14 +35,42 @@ from ebooklib import epub
 from scrape import chapter_html, fetch_with_retry, polite_sleep
 
 
+def parse_spoiler_chapter_list(soup, base_url):
+    """Extract [(volume, title, post_url)] from Shortcodes Ultimate spoilers.
+
+    infinitenoveltranslations.net groups each volume in a .su-spoiler
+    section: .su-spoiler-title is the volume label, and each chapter is a
+    plain <div> in .su-spoiler-content holding one link ("Chapter N: ...",
+    translator credit as trailing text outside the anchor). Non-chapter
+    links in the sections (e.g. a Glossary) are skipped.
+    """
+    chapters = []
+    for section in soup.select(".su-spoiler"):
+        title_el = section.select_one(".su-spoiler-title")
+        volume = (htmlmod.unescape(title_el.get_text(strip=True))
+                  if title_el else "Chapters")
+        for a in section.select(".su-spoiler-content a[href]"):
+            title = htmlmod.unescape(
+                a.get_text(strip=True).replace("\xa0", " "))
+            if not re.match(r"chapter\s+\d+", title, re.I):
+                continue
+            url = urljoin(base_url, a["href"])
+            if url.startswith("http"):
+                chapters.append((volume, title, url))
+    return chapters
+
+
 def parse_chapter_list(html, base_url):
     """Extract [(volume, title, post_url)] from a chapter-list page.
 
-    Expects volume headings (<p>) each followed by a <ul> of chapter links.
-    If the page repeats chapters (stale duplicate listings), later listings
-    win and final order follows the last listing.
+    Expects volume headings (<p>) each followed by a <ul> of chapter links,
+    or Shortcodes Ultimate spoiler sections (see above). If the page
+    repeats chapters (stale duplicate listings), later listings win and
+    final order follows the last listing.
     """
     soup = BeautifulSoup(html, "lxml")
+    if soup.select_one(".su-spoiler"):
+        return parse_spoiler_chapter_list(soup, base_url)
     content = soup.select_one(".entry-content") or soup
     ordered = {}  # post_url -> [volume, title, seq]
     seq = 0
@@ -71,8 +104,15 @@ def parse_site_meta(html):
             title, author = m.group(1).strip(), m.group(2).strip()
             break
     if not title:
-        og = soup.find("meta", property="og:site_name")
-        title = og["content"].strip() if og and og.get("content") else None
+        # Novel pages title themselves "Novel Name » Site Name" (og:title
+        # or the h1); the novel name is the part before the separator.
+        og = soup.find("meta", property="og:title")
+        raw = og["content"].strip() if og and og.get("content") else None
+        if not raw:
+            h1 = soup.find("h1")
+            raw = h1.get_text(strip=True) if h1 else None
+        if raw:
+            title = re.split(r"\s*[»|]\s*", raw)[0].strip() or None
     return title, author
 
 
@@ -91,14 +131,12 @@ def clean_gdoc_url(link):
     return m.group(0) if m else None
 
 
-def get_gdoc_url(session, post_url, referer=None):
-    """Fetch a chapter post and return its Google Docs URL.
+def find_gdoc_url(soup):
+    """Return a chapter post's Google Docs URL, if it embeds one.
 
     Prefers the embed iframe; falls back to direct links. Skips malformed
     URLs rather than returning them.
     """
-    r = fetch_with_retry(session, post_url, timeout=30, referer=referer)
-    soup = BeautifulSoup(r.text, "lxml")
     for tag in soup.select("iframe[src]"):
         url = clean_gdoc_url(tag.get("src"))
         if url:
@@ -108,6 +146,51 @@ def get_gdoc_url(session, post_url, referer=None):
         if url:
             return url
     return None
+
+
+NAV_LINK_RE = re.compile(r"\b(next|previous|prev)\s+chapter\b", re.I)
+
+
+def extract_inline_text(soup):
+    """Extract chapter paragraphs from a post that carries its text inline.
+
+    infinitenoveltranslations.net chapter pages are plain <p> elements in
+    the post content, bracketed by right-aligned prev/next nav paragraphs.
+    Nav paragraphs (containing a next/previous-chapter link) and empty
+    spacer paragraphs are dropped; illustration-only paragraphs have no
+    text and drop out with them.
+    """
+    content = (soup.select_one(".entry-content")
+               or soup.select_one("main") or soup)
+    paras = []
+    for p in content.find_all("p"):
+        if any(NAV_LINK_RE.search(a.get_text())
+               for a in p.select("a[href]")):
+            continue
+        t = " ".join(p.get_text().split())
+        if t:
+            paras.append(t)
+    return "\n\n".join(paras) or None
+
+
+def get_chapter(session, post_url, referer=None):
+    """Fetch a chapter post and return (text, source).
+
+    source is "gdoc" when the text came from an embedded Google Doc (the
+    caller adds the extra Google Docs pause), "inline" when the post
+    itself carries the text. Returns (None, None) when neither works.
+    """
+    r = fetch_with_retry(session, post_url, timeout=30, referer=referer)
+    soup = BeautifulSoup(r.text, "lxml")
+    gdoc_url = find_gdoc_url(soup)
+    if gdoc_url:
+        text = get_chapter_text(session, gdoc_url)
+        if text:
+            return text, "gdoc"
+    text = extract_inline_text(soup)
+    if text:
+        return text, "inline"
+    return None, None
 
 
 def get_chapter_text(session, gdoc_url, timeout=30):
@@ -226,11 +309,8 @@ def build_epub(chapters, session, out_path, book_title, author, min_delay,
         else:
             print(f"[{i}/{len(selected)}] {title[:60]}")
             try:
-                gdoc_url = get_gdoc_url(session, post_url, referer=list_url)
-                if not gdoc_url:
-                    print("    no Google Docs link found, skipped", file=sys.stderr)
-                    continue
-                text = get_chapter_text(session, gdoc_url)
+                text, source = get_chapter(session, post_url,
+                                           referer=list_url)
             except Exception as e:
                 print(f"    failed: {e}", file=sys.stderr)
                 continue
@@ -240,7 +320,7 @@ def build_epub(chapters, session, out_path, book_title, author, min_delay,
             if cache_dir:
                 save_cached(cache_dir, key, title, text)
             n_fresh += 1
-            if gdoc_delay > 0:
+            if source == "gdoc" and gdoc_delay > 0:
                 time.sleep(gdoc_delay)  # extra breather for Google Docs
             polite_sleep(min_delay, max_delay)
 

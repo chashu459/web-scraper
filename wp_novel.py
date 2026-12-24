@@ -15,8 +15,8 @@ Usage:
         [--min-delay 2] [--max-delay 4] [--gdoc-delay 5] [--no-dedup]
     python wp_novel.py https://infinitenoveltranslations.net/summoned-slaughterer/
 
-Resuming: downloaded chapters are cached in ./.cache/<site>/, so rerunning
-picks up where it left off. See README.md for details.
+Resuming: downloaded chapters are cached in ./.cache/<site>-<novel>/, so
+rerunning picks up where it left off. See README.md for details.
 """
 import argparse
 import hashlib
@@ -24,6 +24,7 @@ import html as htmlmod
 import json
 import os
 import re
+import shutil
 import sys
 import time
 from urllib.parse import urljoin, urlparse
@@ -254,6 +255,48 @@ def old_chapter_key(post_url):
     return urlparse(post_url).path.strip("/").split("/")[-1][:80] or "chapter"
 
 
+GENERIC_LIST_SLUGS = {"chapter-list", "chapters", "toc", "contents",
+                      "index", "list", "chapterlist"}
+
+
+def default_cache_dir(url):
+    """Per-novel cache dir: .cache/<site>-<novel-slug>/.
+
+    The novel slug comes from the chapter-list URL's last path segment
+    (e.g. /summoned-slaughterer/), so several novels from one site don't
+    share a cache folder. Generic list pages (bluesilver's /chapter-list/)
+    keep the plain .cache/<site>/ name they already use.
+    """
+    parsed = urlparse(url)
+    slug = parsed.path.strip("/").split("/")[-1] if parsed.path.strip("/") else ""
+    if slug and slug.lower() not in GENERIC_LIST_SLUGS:
+        return os.path.join(".cache", f"{parsed.netloc}-{slug}")
+    return os.path.join(".cache", parsed.netloc)
+
+
+def migrate_legacy_cache(cache_dir, legacy_dir, chapters):
+    """Copy this novel's files from the old per-site cache dir, if any.
+
+    Matching is by exact cache key (slug + URL hash), so chapters from
+    other novels sharing the old folder are never copied. Originals are
+    left in place.
+    """
+    if not cache_dir or cache_dir == legacy_dir or not os.path.isdir(legacy_dir):
+        return
+    n = 0
+    for _, _, url in chapters:
+        key = chapter_key(url)
+        old_p = cache_path(legacy_dir, key)
+        new_p = cache_path(cache_dir, key)
+        if os.path.exists(old_p) and not os.path.exists(new_p):
+            os.makedirs(cache_dir, exist_ok=True)
+            shutil.copyfile(old_p, new_p)
+            n += 1
+    if n:
+        print(f"copied {n} cached chapter(s) from {legacy_dir} "
+              f"to the per-novel cache {cache_dir}")
+
+
 def migrate_cache_keys(cache_dir, chapters):
     """Rename old-format cache files to the collision-proof format.
 
@@ -381,7 +424,7 @@ def main():
 
     session = requests.Session()
     netloc = urlparse(args.url).netloc
-    cache_dir = args.cache_dir or os.path.join(".cache", netloc)
+    cache_dir = args.cache_dir or default_cache_dir(args.url)
 
     print("Fetching chapter list ...")
     r = fetch_with_retry(session, args.url, timeout=30)
@@ -390,6 +433,9 @@ def main():
     if not chapters:
         sys.exit(1)
 
+    if not args.cache_dir:
+        migrate_legacy_cache(cache_dir, os.path.join(".cache", netloc),
+                             chapters)
     migrate_cache_keys(cache_dir, chapters)
 
     if args.dry_run:

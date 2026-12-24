@@ -471,7 +471,7 @@ browser path). Supports `--cookies` and `--impersonate` like the scrapers.
 | `--start` / `--end` | Chapter range, 1-based positions in the list |
 | `--min-delay` / `--max-delay` | Random pause between chapters in seconds (default: 2–4) |
 | `--gdoc-delay` | Extra fixed pause after each Google Docs fetch, in seconds (default: 5) |
-| `--cache-dir` | Where to keep downloaded chapters (default: `./.cache/<blog-domain>/`) |
+| `--cache-dir` | Where to keep downloaded chapters (default: `./.cache/<blog-domain>-<novel-slug>/`, so novels from one site don't share a folder; generic list pages like `/chapter-list/` keep `./.cache/<blog-domain>/`) |
 | `--refresh` | Ignore the cache and re-download everything |
 | `--no-dedup` | Keep chapters with identical text (default: skip duplicates) |
 | `--dry-run` | List chapters that would be downloaded, then exit |

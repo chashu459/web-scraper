@@ -37,28 +37,59 @@ from scrape import chapter_html, fetch_with_retry, polite_sleep
 
 
 def parse_spoiler_chapter_list(soup, base_url):
-    """Extract [(volume, title, post_url)] from Shortcodes Ultimate spoilers.
+    """Extract [(volume, title, post_url)] from a spoiler-section novel page.
 
-    infinitenoveltranslations.net groups each volume in a .su-spoiler
-    section: .su-spoiler-title is the volume label, and each chapter is a
-    plain <div> in .su-spoiler-content holding one link ("Chapter N: ...",
-    translator credit as trailing text outside the anchor). Non-chapter
-    links in the sections (e.g. a Glossary) are skipped.
+    infinitenoveltranslations.net groups volumes in Shortcodes Ultimate
+    .su-spoiler sections (.su-spoiler-title is the volume label; chapter
+    links sit in .su-spoiler-content, translator credit as trailing text
+    outside the anchor) — but a page can mix layouts: Dungeon Battle
+    Royal's later episodes are plain <h4> headings followed by a <p> of
+    <br>-separated links. Both are walked in document order.
+
+    Only same-site links whose text starts with Chapter / Side Story /
+    Extra / Prologue / Interlude count: that skips glossaries and stray
+    title fragments, and the same-site rule skips external links (the
+    newest Dungeon Battle Royal chapters link to Patreon instead).
     """
+    content = (soup.select_one(".entry-content")
+               or soup.select_one("main") or soup)
+    base_netloc = urlparse(base_url).netloc
     chapters = []
-    for section in soup.select(".su-spoiler"):
-        title_el = section.select_one(".su-spoiler-title")
-        volume = (htmlmod.unescape(title_el.get_text(strip=True))
-                  if title_el else "Chapters")
-        for a in section.select(".su-spoiler-content a[href]"):
-            title = htmlmod.unescape(
-                a.get_text(strip=True).replace("\xa0", " "))
-            if not re.match(r"chapter\s+\d+", title, re.I):
-                continue
-            url = urljoin(base_url, a["href"])
-            if url.startswith("http"):
-                chapters.append((volume, title, url))
+    seen = set()
+
+    def add(volume, a):
+        title = htmlmod.unescape(
+            " ".join(a.get_text().split()).replace("\xa0", " "))
+        if not CHAPTER_LINK_RE.match(title):
+            return
+        url = urljoin(base_url, a["href"])
+        if urlparse(url).netloc != base_netloc or url in seen:
+            return
+        seen.add(url)
+        chapters.append((volume, title, url))
+
+    for el in content.select(".su-spoiler, h4"):
+        if "su-spoiler" in (el.get("class") or []):
+            title_el = el.select_one(".su-spoiler-title")
+            volume = (htmlmod.unescape(title_el.get_text(strip=True))
+                      if title_el else "Chapters")
+            for a in el.select(".su-spoiler-content a[href]"):
+                add(volume, a)
+        else:  # <h4> episode heading; links follow until the next section
+            volume = htmlmod.unescape(el.get_text(strip=True))
+            for nxt in el.next_elements:
+                name = getattr(nxt, "name", None)
+                if name == "h4" or (
+                        name == "div"
+                        and "su-spoiler" in (nxt.get("class") or [])):
+                    break
+                if name == "a" and nxt.get("href"):
+                    add(volume, nxt)
     return chapters
+
+
+CHAPTER_LINK_RE = re.compile(
+    r"^(chapter|side story|extra|prologue|interlude)\b", re.I)
 
 
 def parse_chapter_list(html, base_url):
@@ -156,10 +187,11 @@ def extract_inline_text(soup):
     """Extract chapter paragraphs from a post that carries its text inline.
 
     infinitenoveltranslations.net chapter pages are plain <p> elements in
-    the post content, bracketed by right-aligned prev/next nav paragraphs.
-    Nav paragraphs (containing a next/previous-chapter link) and empty
-    spacer paragraphs are dropped; illustration-only paragraphs have no
-    text and drop out with them.
+    the post content, bracketed by prev/next nav paragraphs. Nav
+    paragraphs (containing a next/previous-chapter link) and empty spacer
+    paragraphs are dropped; illustration-only paragraphs have no text and
+    drop out with them. Some novels (Dungeon Battle Royal) separate lines
+    with <br> inside one <p>; each such line becomes its own paragraph.
     """
     content = (soup.select_one(".entry-content")
                or soup.select_one("main") or soup)
@@ -168,9 +200,12 @@ def extract_inline_text(soup):
         if any(NAV_LINK_RE.search(a.get_text())
                for a in p.select("a[href]")):
             continue
-        t = " ".join(p.get_text().split())
-        if t:
-            paras.append(t)
+        for br in p.find_all("br"):
+            br.replace_with("\n")
+        for line in p.get_text().split("\n"):
+            t = " ".join(line.split())
+            if t:
+                paras.append(t)
     return "\n\n".join(paras) or None
 
 

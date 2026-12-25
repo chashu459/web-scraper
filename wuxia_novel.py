@@ -430,8 +430,19 @@ class WuxiaBrowser:
                                         timeout=20000)
         except Exception:
             pass
-        if self.wait_for_full_text:
-            self._wait_for_full_text()
+        if self.wait_for_full_text and not self._wait_for_full_text(20000):
+            # Still a teaser after waiting: the swap occasionally stalls
+            # (observed on Beastmaster 3908 while neighbours swapped
+            # fine). Reload once and wait again before giving up.
+            print(f"    still a teaser after waiting in the browser; "
+                  f"reloading {chapter_url.rsplit('/', 1)[-1]} once ...")
+            try:
+                self.page.reload(timeout=60000)
+                self.page.wait_for_selector(
+                    'h4[data-testid="heading"]', timeout=20000)
+            except Exception:
+                pass
+            self._wait_for_full_text(20000)
         return parse_chapter_page(self.page.content())
 
     def close(self):
@@ -517,10 +528,14 @@ def build_epub(slug, total, prefix, session, out_path, book_title,
         if champion or (title is not None and text is not None
                         and not TEASER_SUFFIX.search(title)):
             return title, text, champion
-        # No usable text at the plain URL: either genuinely locked, or a
-        # split chapter whose plain URL doesn't exist. Probe part URLs;
-        # a genuinely locked chapter has no parts and falls through with
-        # its original result.
+        if title is not None and re.search(
+                rf"chapter\s+{number}\b", title, re.I):
+            # The plain page exists and names this chapter — it's a real
+            # chapter that is simply locked/teaser right now, not a split
+            # chapter. Don't probe part URLs.
+            return title, text, champion
+        # Plain URL doesn't name this chapter (404 page, missing): it may
+        # be a split chapter whose parts live at -1, -2, ...
         #
         # Probing stops at the first suffix that isn't a real part.
         # Nonexistent suffixes don't reliably 404 — the site can answer

@@ -448,6 +448,8 @@ class WuxiaBrowser:
                 }""")
             except Exception:
                 return False
+            if state["title"].startswith("404"):
+                return None  # not a chapter page; don't wait or reload
             if (state["title"]
                     and not TEASER_SUFFIX.search(state["title"])
                     and state["words"] >= 400):
@@ -466,11 +468,23 @@ class WuxiaBrowser:
         if urlparse(self.page.url).path.rstrip("/").endswith("/404"):
             return None, None, False
         try:
+            heading = self.page.query_selector(
+                'h4[data-testid="heading"]')
+            heading_text = heading.inner_text().strip() if heading else ""
+        except Exception:
+            heading_text = ""
+        if heading_text.startswith("404"):
+            return None, None, False
+        try:
             self.page.wait_for_selector('h4[data-testid="heading"]',
                                         timeout=20000)
         except Exception:
             pass
-        if self.wait_for_full_text and not self._wait_for_full_text(15000):
+        waited = self._wait_for_full_text(15000) \
+            if self.wait_for_full_text else True
+        if waited is None:
+            return None, None, False
+        if not waited:
             # Still a teaser after waiting: the swap occasionally stalls
             # (observed on Beastmaster 3908 while neighbours swapped
             # fine). Reload once and wait again before giving up.
@@ -532,6 +546,12 @@ def build_epub(slug, total, prefix, session, out_path, book_title,
             if e.response is not None and e.response.status_code == 404:
                 return None, None, False
             raise
+        if title is not None and not champion and not re.search(
+                r"chapter\s+\d+", title, re.I):
+            # Not a chapter page at all (the site's 404 page, served
+            # without a redirect in some sessions). Fail fast instead of
+            # browser-retrying and waiting out the full-text timeout.
+            return None, None, False
         if browser is not None and not champion and title is not None and (
                 text is None or TEASER_SUFFIX.search(title)):
             # Plain HTTP only gets the teaser (or nothing) for locked

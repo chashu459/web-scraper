@@ -409,16 +409,19 @@ class WuxiaBrowser:
         announced = False
         while time.monotonic() < deadline:
             try:
-                heading = self.page.query_selector(
-                    'h4[data-testid="heading"]')
-                text = heading.inner_text().strip() if heading else ""
+                html = self.page.content()
             except Exception:
                 return False
-            if text and "(Teaser)" not in text:
+            title, text, _champion = parse_chapter_page(html)
+            # Judge the swap by the same parse the fetch will use, not by
+            # heading text alone: the heading can look clean (or empty)
+            # before the body actually swaps. Swapped means a clean
+            # title, a substantial body (teaser previews are short), and
+            # no loading placeholder left on the page.
+            if (title and not TEASER_SUFFIX.search(title) and text
+                    and len(text.split()) >= 400
+                    and "loading..." not in html.lower()):
                 return True
-            # Heading missing/empty (still rendering) or still a teaser:
-            # keep waiting. An empty heading must not count as swapped —
-            # that made the wait return instantly on slow renders.
             if not announced:
                 print("    waiting for the full text to load ...")
                 announced = True

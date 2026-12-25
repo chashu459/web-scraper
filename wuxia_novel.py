@@ -249,6 +249,11 @@ def parse_chapter_page(html_text):
 def get_chapter(session, chapter_url, novel_url):
     """Return (title, text, champion); see parse_chapter_page."""
     r = fetch_with_retry(session, chapter_url, timeout=30, referer=novel_url)
+    if urlparse(r.url).path.rstrip("/").endswith("/404"):
+        # Nonexistent chapter (e.g. the plain URL of a split chapter):
+        # the site redirects to its 404 page, which still renders a
+        # heading, so it doesn't parse as missing on its own.
+        return None, None, False
     return parse_chapter_page(r.text)
 
 
@@ -418,6 +423,8 @@ class WuxiaBrowser:
         (title, text, champion) exactly as get_chapter does. text is
         None when the chapter is still locked even in the browser."""
         self.page.goto(chapter_url, timeout=60000)
+        if urlparse(self.page.url).path.rstrip("/").endswith("/404"):
+            return None, None, False
         try:
             self.page.wait_for_selector('h4[data-testid="heading"]',
                                         timeout=20000)
@@ -504,8 +511,13 @@ def build_epub(slug, total, prefix, session, out_path, book_title,
         into one chapter.
         """
         title, text, champion = fetch_url(f"{novel_url}/{prefix}{number}")
-        if title is not None or champion:
+        if champion or (title is not None and text is not None
+                        and not TEASER_SUFFIX.search(title)):
             return title, text, champion
+        # No usable text at the plain URL: either genuinely locked, or a
+        # split chapter whose plain URL doesn't exist. Probe part URLs;
+        # a genuinely locked chapter has no parts and falls through with
+        # its original result.
         parts = []
         for part in range(1, 21):
             p_title, p_text, p_champion = fetch_url(
@@ -515,7 +527,7 @@ def build_epub(slug, total, prefix, session, out_path, book_title,
             parts.append((p_title, p_text, p_champion))
             polite_sleep(min_delay, max_delay)
         if not parts:
-            return None, None, False
+            return title, text, champion
         print(f"    chapter {number} is split into {len(parts)} parts; "
               f"merging")
         title = re.sub(r"\s*\(\d+\)\s*$", "", parts[0][0] or "")

@@ -416,11 +416,11 @@ class WuxiaBrowser:
             # Judge the swap by the same parse the fetch will use, not by
             # heading text alone: the heading can look clean (or empty)
             # before the body actually swaps. Swapped means a clean
-            # title, a substantial body (teaser previews are short), and
-            # no loading placeholder left on the page.
+            # title and a substantial body (teaser previews are short).
+            # Don't scan raw HTML for a loading placeholder — script
+            # bundles contain that string permanently.
             if (title and not TEASER_SUFFIX.search(title) and text
-                    and len(text.split()) >= 400
-                    and "loading..." not in html.lower()):
+                    and len(text.split()) >= 400):
                 return True
             if not announced:
                 print("    waiting for the full text to load ...")
@@ -519,10 +519,17 @@ def build_epub(slug, total, prefix, session, out_path, book_title,
             champion = champion or b_champion
             if b_text and not (
                     b_title and TEASER_SUFFIX.search(b_title)):
-                print(f"    {label}: got full text via browser")
+                print(f"    {label}: got full text via browser "
+                      f"({len(b_text.split())} words)")
                 title, text = b_title or title, b_text
-            elif b_title and not title:
-                title = b_title
+            else:
+                # Say exactly what the browser ended up seeing, so a
+                # stuck teaser is diagnosable from the output alone.
+                print(f"    {label}: browser still shows "
+                      f"{b_title!r} "
+                      f"({len(b_text.split()) if b_text else 0} words)")
+                if b_title and not title:
+                    title = b_title
         return title, text, champion
 
     def fetch_number(number):

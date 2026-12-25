@@ -425,23 +425,37 @@ class WuxiaBrowser:
         announced = False
         while time.monotonic() < deadline:
             try:
-                html = self.page.content()
+                # Judge the swap by title + body size, not heading text
+                # alone: the heading can look clean (or empty) before
+                # the body actually swaps. Swapped means a clean title
+                # and a substantial body (teaser previews are short).
+                # Read both via JS — serializing and re-parsing the
+                # whole page every poll is slow enough to lag the swap.
+                state = self.page.evaluate("""() => {
+                    const h = document.querySelector(
+                        'h4[data-testid="heading"]');
+                    const t = h ? h.querySelector(
+                        '[data-testid="title"]') : null;
+                    const title = (t || h) ? (t || h).innerText.trim()
+                                           : '';
+                    const body = document.querySelector(
+                        'div.chapter-content div.chapter-body');
+                    const words = body
+                        ? body.innerText.trim().split(/\\s+/)
+                              .filter(Boolean).length
+                        : 0;
+                    return {title, words};
+                }""")
             except Exception:
                 return False
-            title, text, _champion = parse_chapter_page(html)
-            # Judge the swap by the same parse the fetch will use, not by
-            # heading text alone: the heading can look clean (or empty)
-            # before the body actually swaps. Swapped means a clean
-            # title and a substantial body (teaser previews are short).
-            # Don't scan raw HTML for a loading placeholder — script
-            # bundles contain that string permanently.
-            if (title and not TEASER_SUFFIX.search(title) and text
-                    and len(text.split()) >= 400):
+            if (state["title"]
+                    and not TEASER_SUFFIX.search(state["title"])
+                    and state["words"] >= 400):
                 return True
             if not announced:
                 print("    waiting for the full text to load ...")
                 announced = True
-            self.page.wait_for_timeout(500)
+            self.page.wait_for_timeout(250)
         return False
 
     def fetch_chapter(self, chapter_url):
@@ -456,7 +470,7 @@ class WuxiaBrowser:
                                         timeout=20000)
         except Exception:
             pass
-        if self.wait_for_full_text and not self._wait_for_full_text(20000):
+        if self.wait_for_full_text and not self._wait_for_full_text(15000):
             # Still a teaser after waiting: the swap occasionally stalls
             # (observed on Beastmaster 3908 while neighbours swapped
             # fine). Reload once and wait again before giving up.
@@ -468,7 +482,7 @@ class WuxiaBrowser:
                     'h4[data-testid="heading"]', timeout=20000)
             except Exception:
                 pass
-            self._wait_for_full_text(20000)
+            self._wait_for_full_text(15000)
         return parse_chapter_page(self.page.content())
 
     def close(self):

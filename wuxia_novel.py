@@ -532,41 +532,33 @@ def build_epub(slug, total, prefix, session, out_path, book_title,
                     title = b_title
         return title, text, champion
 
-    def fetch_number(number):
-        """Fetch a chapter by number, merging split parts if needed.
+    def fetch_number(suffix, label=None):
+        """Fetch one chapter page by slug suffix: 3908, or "2007-1" for
+        part 1 of a split chapter. Plain fetch only — split detection
+        lives in the caller, so a normal chapter takes exactly the path
+        it always did."""
+        return fetch_url(f"{novel_url}/{prefix}{suffix}",
+                         label or f"chapter {suffix}")
 
-        Some chapters are split across pages (Beastmaster of the Ages
-        2007: the plain URL 404s, parts live at -1 .. -6). When the
-        plain URL doesn't exist, probe part URLs and merge their text
-        into one chapter.
+    def fetch_split_parts(number):
+        """Probe part URLs for a chapter whose plain page doesn't exist
+        (Beastmaster of the Ages 2007: parts at -1 .. -6) and merge them
+        into one chapter. Returns (title, text, champion), or None when
+        there are no parts.
+
+        Probing stops at the first suffix that isn't a real part.
+        Nonexistent suffixes don't reliably 404 — the site can answer
+        with a locked-looking page — so a part only counts when it
+        yields full text and its title names this chapter/part. A part
+        that exists but is locked means the merged chapter would be
+        incomplete, so it is skipped rather than cached partial.
         """
-        title, text, champion = fetch_url(
-            f"{novel_url}/{prefix}{number}", f"chapter {number}")
-        if champion or (title is not None and text is not None
-                        and not TEASER_SUFFIX.search(title)):
-            return title, text, champion
-        if title is not None and re.search(
-                rf"chapter\s+{number}\b", title, re.I):
-            # The plain page exists and names this chapter — it's a real
-            # chapter that is simply locked/teaser right now, not a split
-            # chapter. Don't probe part URLs.
-            return title, text, champion
-        # Plain URL doesn't name this chapter (404 page, missing): it may
-        # be a split chapter whose parts live at -1, -2, ...
-        #
-        # Probing stops at the first suffix that isn't a real part.
-        # Nonexistent suffixes don't reliably 404 — the site can answer
-        # with a locked-looking page — so a part only counts when it
-        # yields full text and its title names this chapter/part. A part
-        # that exists but is locked means the merged chapter would be
-        # incomplete, so the chapter is skipped rather than cached
-        # partial.
         parts = []
         locked_part = False
         for part in range(1, 21):
             label = f"chapter {number} part {part}"
-            p_title, p_text, p_champion = fetch_url(
-                f"{novel_url}/{prefix}{number}-{part}", label)
+            p_title, p_text, p_champion = fetch_number(
+                f"{number}-{part}", label)
             if p_champion:
                 parts.append((p_title, p_text, p_champion))
                 break
@@ -594,14 +586,12 @@ def build_epub(slug, total, prefix, session, out_path, book_title,
             parts.append((p_title, p_text, p_champion))
             polite_sleep(min_delay, max_delay)
         if not parts:
-            return title, text, champion
+            return None
         title = re.sub(r"\s*\(\d+\)\s*$", "", parts[0][0] or "")
         champion = any(p[2] for p in parts)
         if champion or locked_part:
             return title, None, champion
         print(f"    chapter {number}: merging {len(parts)} parts")
-        if any(p[0] and TEASER_SUFFIX.search(p[0]) for p in parts):
-            return title + " (Teaser)", parts[0][1], champion
         return title, "\n\n".join(p[1] for p in parts), champion
 
     for i, number in enumerate(numbers, 1):
@@ -630,9 +620,24 @@ def build_epub(slug, total, prefix, session, out_path, book_title,
             print(f"[{i}/{len(numbers)}] chapter {number}: downloading")
             try:
                 title, text, champion = fetch_number(number)
+                if not champion and not (title and re.search(
+                        rf"chapter\s+{number}\b", title, re.I)):
+                    # Plain page doesn't name this chapter (404 page or
+                    # missing): it may be split across part pages.
+                    split = fetch_split_parts(number)
+                    if split is not None:
+                        title, text, champion = split
             except Exception as e:
-                print(f"    failed: {e}", file=sys.stderr)
-                continue
+                # A split chapter's plain URL can also fail outright;
+                # check for parts before giving up on the chapter.
+                try:
+                    split = fetch_split_parts(number)
+                except Exception:
+                    split = None
+                if split is None:
+                    print(f"    failed: {e}", file=sys.stderr)
+                    continue
+                title, text, champion = split
             title = title or f"Chapter {number}"
             if champion:
                 # First Champion early-access chapter: the rest are

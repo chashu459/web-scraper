@@ -498,7 +498,7 @@ def build_epub(slug, total, prefix, session, out_path, book_title,
             champion = champion or b_champion
             if b_text and not (
                     b_title and TEASER_SUFFIX.search(b_title)):
-                print(f"    {label}: full text via browser")
+                print(f"    {label}: got full text via browser")
                 title, text = b_title or title, b_text
             elif b_title and not title:
                 title = b_title

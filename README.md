@@ -176,11 +176,25 @@ the novel's main page.
 | `--cache-dir` | Where to keep downloaded chapters (default: `./.cache/wuxia-<slug>/`) |
 | `--refresh` | Ignore the cache and re-download everything |
 | `--no-dedup` | Keep chapters with identical text (default: skip duplicates) |
+| `--browser` | Log in via a real Chromium window; locked chapters fetch through it |
+| `--wait-for-full-text` | With `--browser`: wait for the teaser→full-text swap (free-chapter events) |
+| `--no-stop-at-champion` | Keep scanning past Champion early-access chapters |
 
 The novel URL looks like `https://www.wuxiaworld.com/novel/<slug>`. Chapter
 numbers on wuxiaworld start at **0** (chapter 0 is usually the prologue).
 The novel-specific chapter URL prefix (e.g. `sl5-chapter-`) and the total
-chapter count are discovered from the novel page automatically.
+chapter count are discovered from the novel page automatically. The total
+counts split parts as separate entries, so it can exceed the highest
+chapter number.
+
+Split chapters (e.g. Beastmaster of the Ages 2007, whose plain URL 404s
+and whose parts live at `-1` … `-6`) are detected when the plain URL
+doesn't exist: part URLs are probed and merged into one chapter.
+
+Champion early-access chapters (the "Early access chapter for Champions"
+banner) end the run at the first one, since the remaining chapters will
+be early-access too; `--no-stop-at-champion` scans past them. Regular
+locked/teaser chapters are skipped and scanning continues.
 
 Known limitation: the newest/final chapter of a novel may be login-gated on
 the site (only a teaser renders for anonymous visitors). Such chapters are

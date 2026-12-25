@@ -232,16 +232,26 @@ def parse_chapter_page(html_text):
     body = soup.select_one("div.chapter-content div.chapter-body")
     paras = []
     if body:
-        # Direct <p> children normally; some chapters nest them deeper.
-        found = body.select(":scope > p") or body.select("p")
-        for p in found:
-            # strip paragraph comment badges (stray numbers at end of
-            # each <p>)
-            for badge in p.select('span[aria-hidden]'):
-                badge.decompose()
-            t = p.get_text(" ", strip=True)
-            if t:
-                paras.append(t)
+        # Direct <p> children normally; some chapters nest the real
+        # paragraphs in wrappers and leave a single empty direct <p>
+        # (Beastmaster 3908: 1 direct, 51 descendant). Take whichever
+        # selection yields more text.
+        def extract(found):
+            out = []
+            for p in found:
+                # strip paragraph comment badges (stray numbers at end
+                # of each <p>)
+                for badge in p.select('span[aria-hidden]'):
+                    badge.decompose()
+                t = p.get_text(" ", strip=True)
+                if t:
+                    out.append(t)
+            return out
+
+        direct = extract(body.select(":scope > p"))
+        nested = extract(body.select("p"))
+        paras = max((direct, nested),
+                    key=lambda ps: len(" ".join(ps).split()))
     text = "\n\n".join(paras)
     if len(text.split()) >= 400:
         # Substantial body present: gated-marker wording elsewhere on

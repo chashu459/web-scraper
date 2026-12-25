@@ -228,21 +228,27 @@ def parse_chapter_page(html_text):
 
     low = html_text.lower()
     champion = any(m in low for m in CHAMPION_MARKERS)
-    if any(m in low for m in GATED_MARKERS):
-        return title, None, champion
 
     body = soup.select_one("div.chapter-content div.chapter-body")
-    if not body:
-        return title, None, champion
     paras = []
-    for p in body.select(":scope > p"):
-        # strip paragraph comment badges (stray numbers at end of each <p>)
-        for badge in p.select('span[aria-hidden]'):
-            badge.decompose()
-        t = p.get_text(" ", strip=True)
-        if t:
-            paras.append(t)
+    if body:
+        # Direct <p> children normally; some chapters nest them deeper.
+        found = body.select(":scope > p") or body.select("p")
+        for p in found:
+            # strip paragraph comment badges (stray numbers at end of
+            # each <p>)
+            for badge in p.select('span[aria-hidden]'):
+                badge.decompose()
+            t = p.get_text(" ", strip=True)
+            if t:
+                paras.append(t)
     text = "\n\n".join(paras)
+    if len(text.split()) >= 400:
+        # Substantial body present: gated-marker wording elsewhere on
+        # the page (banners, scripts) doesn't make this chapter gated.
+        return title, text, champion
+    if any(m in low for m in GATED_MARKERS):
+        return title, None, champion
     return title, (text or None), champion
 
 

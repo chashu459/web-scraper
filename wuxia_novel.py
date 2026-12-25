@@ -1,53 +1,33 @@
 #!/usr/bin/env python3
-"""Download a novel from wuxiaworld.com and save all chapters as a single EPUB.
+"""Download a novel from wuxiaworld.com and save all chapters as one EPUB.
 
 Usage:
-    python wuxia_novel.py https://www.wuxiaworld.com/novel/rebirth-of-tang-san \\
+    python wuxia_novel.py https://www.wuxiaworld.com/novel/rebirth-of-tang-san \
         [-o book.epub] [--start 0] [--end 50]
         [--min-delay 2] [--max-delay 4] [--no-cover] [--no-meta]
         [--cache-dir DIR] [--refresh] [--no-dedup]
         [--browser] [--browser-profile DIR] [--headless]
-        [--wait-for-full-text]
+        [--wait-for-full-text] [--no-stop-at-champion]
 
-Resuming: downloaded chapters are cached in ./.cache/<slug>/ (as JSON), so
-interrupting the run and starting it again only fetches what is missing.
-Use --refresh to re-download everything.
+Chapters are cached in ./.cache/<slug>/ as JSON, so re-running only
+fetches what is missing. Metadata and the novel-specific chapter slug
+prefix (e.g. "sl5-chapter-") are read from the novel page.
 
-How it works:
-- Novel metadata (title, author, chapter count, cover) is read from the
-  novel page's <h1>, JSON-LD/og tags, and its embedded data-djac-params.
-- The chapter slug prefix (e.g. "sl5-chapter-") is discovered from chapter
-  links on the novel page — it is novel-specific, not hard-coded.
-- Chapter pages are server-rendered: text comes from
-  div.chapter-content div.chapter-body > p. Paragraph comment badges
-  (stray numbers appended to each paragraph) are stripped.
+Locked chapters show a teaser preview (title ends "(Teaser)"); previews
+are skipped and listed at the end, never pulled into the EPUB. Split
+chapters (plain URL missing, parts at -1, -2, ...) are merged. The run
+ends at the first Champion early-access chapter unless
+--no-stop-at-champion.
 
-Known limitation: the newest/final chapter of an ongoing novel may be
-login-gated on the site. Gated chapters are skipped and reported at the
-end of the run. The same goes for teaser chapters — locked chapters whose
-page only shows a short preview and whose title ends with "(Teaser)":
-their preview text is NOT pulled into the EPUB; they are listed at the
-end so they can be unlocked on the site and filled in with a re-run.
+--browser logs in via a real Chromium window (persistent profile,
+default ./.wuxia-profile/) kept open for the run: free chapters come
+over plain HTTP, locked ones through the live browser page, which sees
+full text when logged in (cookies alone don't authenticate bodies).
+--wait-for-full-text additionally waits for the client-side
+teaser-to-full-text swap on browser-fetched chapters.
 
-Pass --browser to log in first: the script opens wuxiaworld in a real
-Chromium window (persistent profile, default ./.wuxia-profile/), pauses
-so you can log in by hand, and keeps the browser open for the whole run.
-Free chapters still download over fast plain HTTP; locked chapters are
-fetched through the live browser page instead, which sees the full text
-when logged in. (Copying the browser's cookies into requests alone does
-not authenticate chapter bodies — the browser itself has to fetch them.)
-
-During a free-chapter event the page first renders the teaser, then
-swaps in the full text a second or two later (client-side replacement —
-the server HTML only ever has the teaser). Pass --wait-for-full-text to
-wait for that swap on browser-fetched chapters before reading the page
-(up to 12s per locked chapter); without it the browser fetch reads the
-page as soon as the heading appears and can snapshot the teaser.
-
-Politeness: requests are sequential with a random delay between them
-(default 2–4s), one browser user agent is used for the whole run, headers
-mimic a real browser, and rate-limit (429) responses trigger exponential
-backoff. robots.txt permits crawling of novel pages.
+Requests are sequential with a random delay (default 2-4s), one browser
+user agent per run, exponential backoff on 429.
 """
 import argparse
 import hashlib
@@ -75,15 +55,33 @@ GATED_MARKERS = (
     "unlock free chapters",
 )
 TEASER_SUFFIX = re.compile(r"\s*\(Teaser\)\s*$", re.I)
-# Champion early-access chapters carry a banner/panel with this wording.
-# Their headings may or may not carry "(Teaser)" (farther advance chapters
-# show a bare "Chapter N"), so the banner is the reliable marker — and
-# unlike regular locked chapters, everything after the first one is
-# early-access too.
+# Champion headings may or may not carry "(Teaser)"; the banner is the
+# reliable marker. Everything after the first one is early-access too.
 CHAMPION_MARKERS = (
     "early access chapter for champions",
     "champion early access chapter",
 )
+
+
+FULL_TEXT_MIN_WORDS = 400  # teaser previews are far shorter than chapters
+
+
+def word_count(text):
+    return len(text.split()) if text else 0
+
+
+def is_teaser(title):
+    return bool(title) and bool(TEASER_SUFFIX.search(title))
+
+
+def is_full(title, text):
+    """Full chapter text, as opposed to a teaser preview or nothing."""
+    return bool(text) and bool(title) and not is_teaser(title)
+
+
+def names_chapter(title, number):
+    return bool(title) and bool(
+        re.search(rf"chapter\s+{number}\b", title, re.I))
 
 
 def slug_from_url(url):
@@ -210,14 +208,34 @@ def get_cover_bytes(session, cover_url):
     return buf.getvalue()
 
 
+def _paragraphs(body):
+    """Chapter paragraphs from the chapter-body element.
+
+    Normally direct <p> children, but some chapters nest the real
+    paragraphs in wrappers and leave one empty direct <p> (Beastmaster
+    3908: 1 direct, 51 descendant) — take whichever yields more text.
+    Paragraph comment badges (stray numbers) are stripped.
+    """
+    def extract(found):
+        out = []
+        for p in found:
+            for badge in p.select('span[aria-hidden]'):
+                badge.decompose()
+            t = p.get_text(" ", strip=True)
+            if t:
+                out.append(t)
+        return out
+
+    direct = extract(body.select(":scope > p"))
+    nested = extract(body.select("p"))
+    return max((direct, nested), key=lambda ps: word_count(" ".join(ps)))
+
+
 def parse_chapter_page(html_text):
     """Return (title, text, champion) from a chapter page's HTML.
 
-    text is None when the chapter is login-gated (or the body is missing,
-    e.g. the site's 404 page — title is None then too). A teaser chapter
-    still returns its preview text — callers check the title for the
-    " (Teaser)" suffix. champion is True for Champion early-access
-    chapters, identified by their banner/panel wording.
+    text is None when login-gated or the body is missing. A teaser
+    chapter returns its preview text; callers check is_teaser(title).
     """
     soup = BeautifulSoup(html_text, "lxml")
     heading = soup.select_one('h4[data-testid="heading"]')
@@ -228,34 +246,11 @@ def parse_chapter_page(html_text):
 
     low = html_text.lower()
     champion = any(m in low for m in CHAMPION_MARKERS)
-
     body = soup.select_one("div.chapter-content div.chapter-body")
-    paras = []
-    if body:
-        # Direct <p> children normally; some chapters nest the real
-        # paragraphs in wrappers and leave a single empty direct <p>
-        # (Beastmaster 3908: 1 direct, 51 descendant). Take whichever
-        # selection yields more text.
-        def extract(found):
-            out = []
-            for p in found:
-                # strip paragraph comment badges (stray numbers at end
-                # of each <p>)
-                for badge in p.select('span[aria-hidden]'):
-                    badge.decompose()
-                t = p.get_text(" ", strip=True)
-                if t:
-                    out.append(t)
-            return out
-
-        direct = extract(body.select(":scope > p"))
-        nested = extract(body.select("p"))
-        paras = max((direct, nested),
-                    key=lambda ps: len(" ".join(ps).split()))
-    text = "\n\n".join(paras)
-    if len(text.split()) >= 400:
-        # Substantial body present: gated-marker wording elsewhere on
-        # the page (banners, scripts) doesn't make this chapter gated.
+    text = "\n\n".join(_paragraphs(body)) if body else ""
+    if word_count(text) >= FULL_TEXT_MIN_WORDS:
+        # A substantial body wins over gated-marker wording elsewhere on
+        # the page (banners, scripts).
         return title, text, champion
     if any(m in low for m in GATED_MARKERS):
         return title, None, champion
@@ -266,10 +261,7 @@ def get_chapter(session, chapter_url, novel_url):
     """Return (title, text, champion); see parse_chapter_page."""
     r = fetch_with_retry(session, chapter_url, timeout=30, referer=novel_url)
     if urlparse(r.url).path.rstrip("/").endswith("/404"):
-        # Nonexistent chapter (e.g. the plain URL of a split chapter):
-        # the site redirects to its 404 page, which still renders a
-        # heading, so it doesn't parse as missing on its own.
-        return None, None, False
+        return None, None, False  # nonexistent chapter (404 page)
     return parse_chapter_page(r.text)
 
 
@@ -311,23 +303,12 @@ def _launch_wuxia_browser(pw, profile_dir, headed):
 
 
 class WuxiaBrowser:
-    """A live Chromium for wuxiaworld, kept open for the whole run.
+    """Live Chromium for wuxiaworld, kept open for the whole run.
 
-    Sync Playwright (not async): the download loop is sync code, so the
-    browser is driven inline — no event-loop juggling. The login lives in
-    the persistent profile. Locked chapters are fetched through the live
-    page, which sees whatever the site stores (cookies, localStorage,
-    ...) — copying cookies into requests alone does NOT authenticate
-    chapter bodies: a logged-in browser shows full text where the same
-    session over plain HTTP only gets the teaser.
-
-    One more wrinkle: free-chapter pages first render the teaser, then
-    swap in the full text a second or two later (client-side replacement
-    — the server HTML only ever has the teaser). fetch_chapter waits for
-    the swap only when wait_for_full_text is set (--wait-for-full-text):
-    it polls the heading until its "(Teaser)" suffix disappears. A
-    chapter whose heading keeps the suffix after the wait is genuinely
-    still locked.
+    The login lives in the persistent profile. Locked chapters are
+    fetched through the live page: copying cookies into requests does
+    not authenticate chapter bodies. With wait_for_full_text, fetches
+    wait for the client-side teaser-to-full-text swap.
     """
 
     def __init__(self, profile_dir, headed=True, wait_for_full_text=False):
@@ -343,11 +324,8 @@ class WuxiaBrowser:
         self.page = self.ctx.new_page()
 
     def logged_in(self):
-        """True if the rewards page loads without a login redirect or a
-        password field. Any failure to load or inspect the page means
-        "cannot confirm logged in" — never report True on an unknown
-        state, or the run would silently proceed anonymously and pull
-        teasers again."""
+        """True only if positively logged in; unknown state is False, so
+        a run never silently proceeds anonymously and pulls teasers."""
         try:
             self.page.goto(f"{BASE}/manage/subscriptions/daily-rewards",
                            timeout=60000, wait_until="domcontentloaded")
@@ -410,27 +388,18 @@ class WuxiaBrowser:
             scrape_mod._SESSION_UA = ua
             print("  using the browser's user agent for requests")
 
-    def _wait_for_full_text(self, timeout_ms=12000):
-        """Wait for the teaser-to-full-text swap, if one is coming.
+    def _wait_for_full_text(self, timeout_ms=15000):
+        """Wait for the teaser-to-full-text swap.
 
-        Free-chapter pages render the teaser first, then replace it with
-        the full text a second or two later (sometimes up to ~10s).
-        Polls the heading until its "(Teaser)" suffix disappears, or the
-        timeout expires. Returns True if the swap happened (or the heading
-        never had the suffix); False if it is still a teaser — genuinely
-        still locked.
+        Returns True once swapped, False on timeout (genuinely locked),
+        None for a 404 page. Judged by title + body size via JS: the
+        heading alone can be empty, then clean, before the body swaps,
+        and re-parsing the whole page per poll lags the swap.
         """
-        import time
         deadline = time.monotonic() + timeout_ms / 1000
         announced = False
         while time.monotonic() < deadline:
             try:
-                # Judge the swap by title + body size, not heading text
-                # alone: the heading can look clean (or empty) before
-                # the body actually swaps. Swapped means a clean title
-                # and a substantial body (teaser previews are short).
-                # Read both via JS — serializing and re-parsing the
-                # whole page every poll is slow enough to lag the swap.
                 state = self.page.evaluate("""() => {
                     const h = document.querySelector(
                         'h4[data-testid="heading"]');
@@ -449,10 +418,9 @@ class WuxiaBrowser:
             except Exception:
                 return False
             if state["title"].startswith("404"):
-                return None  # not a chapter page; don't wait or reload
-            if (state["title"]
-                    and not TEASER_SUFFIX.search(state["title"])
-                    and state["words"] >= 400):
+                return None
+            if (state["title"] and not is_teaser(state["title"])
+                    and state["words"] >= FULL_TEXT_MIN_WORDS):
                 return True
             if not announced:
                 print("    waiting for the full text to load ...")
@@ -485,9 +453,7 @@ class WuxiaBrowser:
         if waited is None:
             return None, None, False
         if not waited:
-            # Still a teaser after waiting: the swap occasionally stalls
-            # (observed on Beastmaster 3908 while neighbours swapped
-            # fine). Reload once and wait again before giving up.
+            # Swap occasionally stalls; reload once before giving up.
             print(f"    still a teaser after waiting in the browser; "
                   f"reloading {chapter_url.rsplit('/', 1)[-1]} once ...")
             try:
@@ -510,6 +476,128 @@ class WuxiaBrowser:
             pass
 
 
+class ChapterFetcher:
+    """Fetches chapters by number, merging split parts when needed.
+
+    A normal chapter is one plain fetch (HTTP, browser retry if locked).
+    Only when the plain page doesn't name the chapter — missing/404 —
+    are part pages probed, so split handling never touches the normal
+    path. Every fetch returns (title, text, champion); title and text
+    are both None when the page doesn't exist.
+    """
+
+    def __init__(self, session, browser, novel_url, prefix,
+                 min_delay, max_delay):
+        self.session = session
+        self.browser = browser
+        self.novel_url = novel_url
+        self.prefix = prefix
+        self.min_delay = min_delay
+        self.max_delay = max_delay
+
+    def fetch(self, number):
+        try:
+            title, text, champion = self._fetch_page(
+                number, f"chapter {number}")
+            if champion or names_chapter(title, number):
+                return title, text, champion
+        except Exception:
+            # A split chapter's plain URL can fail outright; check for
+            # parts before giving up.
+            split = self._fetch_split_parts(number)
+            if split is None:
+                raise
+            return split
+        split = self._fetch_split_parts(number)
+        return split if split is not None else (title, text, champion)
+
+    def _fetch_page(self, suffix, label):
+        """One page by slug suffix: 3908, or "2007-1" for a split part."""
+        url = f"{self.novel_url}/{self.prefix}{suffix}"
+        try:
+            title, text, champion = get_chapter(
+                self.session, url, self.novel_url)
+        except requests.HTTPError as e:
+            if e.response is not None and e.response.status_code == 404:
+                return None, None, False
+            raise
+        if title is not None and not champion and not re.search(
+                r"chapter\s+\d+", title, re.I):
+            return None, None, False  # 404 page, not a chapter
+        if (self.browser is not None and not champion
+                and title is not None and not is_full(title, text)):
+            title, text, champion = self._browser_retry(
+                url, label, title, text)
+        return title, text, champion
+
+    def _browser_retry(self, url, label, title, text):
+        """Locked over plain HTTP: fetch through the live browser, which
+        sees full text when logged in. Champion chapters stay locked."""
+        print(f"    {label}: locked over plain HTTP, "
+              f"retrying in the browser ...")
+        try:
+            b_title, b_text, b_champion = self.browser.fetch_chapter(url)
+        except Exception as e:
+            print(f"    {label}: browser fetch failed: {e}",
+                  file=sys.stderr)
+            return title, text, False
+        if is_full(b_title, b_text):
+            print(f"    {label}: got full text via browser "
+                  f"({word_count(b_text)} words)")
+            return b_title or title, b_text, b_champion
+        print(f"    {label}: browser still shows {b_title!r} "
+              f"({word_count(b_text)} words)")
+        # Keep the plain-HTTP title/text pair: adopting a clean browser
+        # title over preview text would cache the preview as full.
+        return title, text, b_champion
+
+    def _fetch_split_parts(self, number):
+        """Probe part pages (-1, -2, ...) and merge; None if no parts.
+
+        Nonexistent suffixes serve locked-looking pages rather than
+        404s, so a part only counts when it yields full text naming
+        this chapter/part; probing stops at the first non-part. A part
+        that exists but is locked skips the chapter rather than caching
+        it partial.
+        """
+        parts = []
+        locked_part = False
+        for part in range(1, 21):
+            label = f"chapter {number} part {part}"
+            p_title, p_text, p_champion = self._fetch_page(
+                f"{number}-{part}", label)
+            if p_champion:
+                parts.append((p_title, p_text, p_champion))
+                break
+            names_part = bool(p_title) and (
+                f"({part})" in p_title or names_chapter(p_title, number))
+            if not is_full(p_title, p_text):
+                if names_part and f"({part})" in (p_title or ""):
+                    locked_part = True
+                    print(f"    {label}: exists but locked; "
+                          f"chapter {number} would be incomplete, "
+                          f"skipping it for now")
+                elif parts:
+                    print(f"    {label}: no such part; "
+                          f"chapter {number} has {len(parts)} part(s)")
+                break
+            if part > 1 and not names_part:
+                print(f"    {label}: title {p_title!r} doesn't name "
+                      f"this chapter/part; stopping part probe")
+                break
+            print(f"    {label}: downloaded ({word_count(p_text)} words)")
+            parts.append((p_title, p_text, p_champion))
+            polite_sleep(self.min_delay, self.max_delay)
+        if not parts:
+            return None
+        title = re.sub(r"\s*\(\d+\)\s*$", "", parts[0][0] or "")
+        champion = any(p[2] for p in parts)
+        if champion or locked_part:
+            return title, None, champion
+        print(f"    chapter {number}: merging {len(parts)} parts")
+        return title, "\n\n".join(p[1] for p in parts), champion
+
+
 def build_epub(slug, total, prefix, session, out_path, book_title,
                min_delay, max_delay, start, end, meta=None,
                cover_bytes=None, cache_dir=None, refresh=False,
@@ -527,122 +615,13 @@ def build_epub(slug, total, prefix, session, out_path, book_title,
     last = (total - 1) if end is None else end
     numbers = list(range(first, last + 1))
     novel_url = f"{BASE}/novel/{slug}"
+    fetcher = ChapterFetcher(session, browser, novel_url, prefix,
+                             min_delay, max_delay)
     toc = []
     n_cached = n_fresh = n_dupes = n_gated = 0
-    teaser_chapters = []  # (number, clean title) — preview only, not pulled
-    gated_chapters = []  # (number, title) — login-gated, no text at all
+    teaser_chapters = []  # (number, clean title)
+    gated_chapters = []  # (number, title)
     seen_hashes = {}
-
-    def fetch_url(url, label):
-        """Fetch one chapter page: plain HTTP, browser retry if locked.
-
-        Returns (title, text, champion); title and text are both None
-        when the page doesn't exist (the site redirects to its 404 page,
-        which still answers with a 404 status).
-        """
-        try:
-            title, text, champion = get_chapter(session, url, novel_url)
-        except requests.HTTPError as e:
-            if e.response is not None and e.response.status_code == 404:
-                return None, None, False
-            raise
-        if title is not None and not champion and not re.search(
-                r"chapter\s+\d+", title, re.I):
-            # Not a chapter page at all (the site's 404 page, served
-            # without a redirect in some sessions). Fail fast instead of
-            # browser-retrying and waiting out the full-text timeout.
-            return None, None, False
-        if browser is not None and not champion and title is not None and (
-                text is None or TEASER_SUFFIX.search(title)):
-            # Plain HTTP only gets the teaser (or nothing) for locked
-            # chapters even with the browser's cookies — fetch through
-            # the live browser instead, which sees the full text when
-            # logged in. Champion early-access stays locked either way.
-            print(f"    {label}: locked over plain HTTP, "
-                  f"retrying in the browser ...")
-            try:
-                b_title, b_text, b_champion = browser.fetch_chapter(url)
-            except Exception as e:
-                print(f"    {label}: browser fetch failed: {e}",
-                      file=sys.stderr)
-                b_title, b_text, b_champion = None, None, False
-            champion = champion or b_champion
-            if b_text and not (
-                    b_title and TEASER_SUFFIX.search(b_title)):
-                print(f"    {label}: got full text via browser "
-                      f"({len(b_text.split())} words)")
-                title, text = b_title or title, b_text
-            else:
-                # Say exactly what the browser ended up seeing, so a
-                # stuck teaser is diagnosable from the output alone.
-                print(f"    {label}: browser still shows "
-                      f"{b_title!r} "
-                      f"({len(b_text.split()) if b_text else 0} words)")
-                if b_title and not title:
-                    title = b_title
-        return title, text, champion
-
-    def fetch_number(suffix, label=None):
-        """Fetch one chapter page by slug suffix: 3908, or "2007-1" for
-        part 1 of a split chapter. Plain fetch only — split detection
-        lives in the caller, so a normal chapter takes exactly the path
-        it always did."""
-        return fetch_url(f"{novel_url}/{prefix}{suffix}",
-                         label or f"chapter {suffix}")
-
-    def fetch_split_parts(number):
-        """Probe part URLs for a chapter whose plain page doesn't exist
-        (Beastmaster of the Ages 2007: parts at -1 .. -6) and merge them
-        into one chapter. Returns (title, text, champion), or None when
-        there are no parts.
-
-        Probing stops at the first suffix that isn't a real part.
-        Nonexistent suffixes don't reliably 404 — the site can answer
-        with a locked-looking page — so a part only counts when it
-        yields full text and its title names this chapter/part. A part
-        that exists but is locked means the merged chapter would be
-        incomplete, so it is skipped rather than cached partial.
-        """
-        parts = []
-        locked_part = False
-        for part in range(1, 21):
-            label = f"chapter {number} part {part}"
-            p_title, p_text, p_champion = fetch_number(
-                f"{number}-{part}", label)
-            if p_champion:
-                parts.append((p_title, p_text, p_champion))
-                break
-            full = (p_text is not None and p_title is not None
-                    and not TEASER_SUFFIX.search(p_title))
-            names_part = bool(p_title) and (
-                f"({part})" in p_title
-                or re.search(rf"chapter\s+{number}\b", p_title, re.I))
-            if not full:
-                if names_part and f"({part})" in (p_title or ""):
-                    locked_part = True
-                    print(f"    {label}: exists but locked; "
-                          f"chapter {number} would be incomplete, "
-                          f"skipping it for now")
-                elif parts:
-                    print(f"    {label}: no such part; "
-                          f"chapter {number} has {len(parts)} part(s)")
-                break
-            if part > 1 and not names_part:
-                print(f"    {label}: title {p_title!r} doesn't name "
-                      f"this chapter/part; stopping part probe")
-                break
-            print(f"    {label}: downloaded "
-                  f"({len(p_text.split())} words)")
-            parts.append((p_title, p_text, p_champion))
-            polite_sleep(min_delay, max_delay)
-        if not parts:
-            return None
-        title = re.sub(r"\s*\(\d+\)\s*$", "", parts[0][0] or "")
-        champion = any(p[2] for p in parts)
-        if champion or locked_part:
-            return title, None, champion
-        print(f"    chapter {number}: merging {len(parts)} parts")
-        return title, "\n\n".join(p[1] for p in parts), champion
 
     for i, number in enumerate(numbers, 1):
         chapter_url = f"{novel_url}/{prefix}{number}"
@@ -652,9 +631,8 @@ def build_epub(slug, total, prefix, session, out_path, book_title,
         if cached:
             text = cached["text"]
             title = cached.get("title") or title
-            if TEASER_SUFFIX.search(title):
-                # Stale preview cached by an older run: drop it so it can
-                # be re-fetched in full once unlocked, and report it.
+            if is_teaser(title):
+                # Stale cached preview: drop it so a re-run can fill it.
                 print(f"[{i}/{len(numbers)}] chapter {number}: teaser "
                       f"chapter in cache, skipped", file=sys.stderr)
                 teaser_chapters.append(
@@ -669,31 +647,14 @@ def build_epub(slug, total, prefix, session, out_path, book_title,
         else:
             print(f"[{i}/{len(numbers)}] chapter {number}: downloading")
             try:
-                title, text, champion = fetch_number(number)
-                if not champion and not (title and re.search(
-                        rf"chapter\s+{number}\b", title, re.I)):
-                    # Plain page doesn't name this chapter (404 page or
-                    # missing): it may be split across part pages.
-                    split = fetch_split_parts(number)
-                    if split is not None:
-                        title, text, champion = split
+                title, text, champion = fetcher.fetch(number)
             except Exception as e:
-                # A split chapter's plain URL can also fail outright;
-                # check for parts before giving up on the chapter.
-                try:
-                    split = fetch_split_parts(number)
-                except Exception:
-                    split = None
-                if split is None:
-                    print(f"    failed: {e}", file=sys.stderr)
-                    continue
-                title, text, champion = split
+                print(f"    failed: {e}", file=sys.stderr)
+                continue
             title = title or f"Chapter {number}"
             if champion:
-                # First Champion early-access chapter: the rest are
-                # early-access too, so end here instead of probing every
-                # remaining chapter. Regular locked chapters below keep
-                # the skip-and-continue behavior.
+                # Rest are early-access too; end here. Regular locked
+                # chapters below skip-and-continue.
                 teaser_chapters.append(
                     (number, TEASER_SUFFIX.sub("", title).strip()))
                 if stop_at_champion and toc:
@@ -705,7 +666,7 @@ def build_epub(slug, total, prefix, session, out_path, book_title,
                       f"skipped", file=sys.stderr)
                 polite_sleep(min_delay, max_delay)
                 continue
-            if TEASER_SUFFIX.search(title):
+            if is_teaser(title):
                 print("    teaser chapter (preview only), skipped",
                       file=sys.stderr)
                 teaser_chapters.append(

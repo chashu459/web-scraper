@@ -18,10 +18,12 @@ Usage:
 Title mapping: wuxiaworld chapter number = novellunar chapter number +
 --title-offset. The default -1 was verified for Soul Land 5 (novellunar
 chapter 1 has the same text as wuxiaworld chapter 0, "Prologue").
-The script verifies the offset before building: for the first two
-chapters it compares the opening lines of the wuxiaworld chapter body
-with the novellunar text and stops if they don't match — a wrong offset
-would silently mislabel every title. Pass --no-offset-check to skip.
+The script verifies the offset before building: for chapters sampled
+across the range (first two, quartiles, last) it compares the opening
+lines of the wuxiaworld chapter body with the novellunar text and stops
+if they don't match — a wrong offset would silently mislabel every
+title, and sampling catches a mid-novel split/merge shifting the offset
+partway through. Pass --no-offset-check to skip.
 
 Wuxiaworld login-gates recent chapter *bodies*, but chapter *titles* still
 render for anonymous visitors, so titles can be fetched without logging in.
@@ -395,11 +397,15 @@ def verify_title_offset(session, slug, wuxia_slug, wuxia_prefix,
                         n_check=2, threshold=0.8):
     """Check the title offset by comparing chapter openings.
 
-    For the first n_check chapters in the selected range, fetch the
-    matching wuxiaworld chapter body and compare its opening lines with
-    the novellunar text. The same chapter is the same translation on both
-    sites, so the openings should match closely; a wrong offset pairs
-    different chapters and the openings diverge.
+    Samples chapters spread across the selected range (first two,
+    quartiles, last), fetches the matching wuxiaworld chapter body, and
+    compares its opening lines with the novellunar text. The same chapter
+    is the same translation on both sites, so the openings should match
+    closely; a wrong offset pairs different chapters and the openings
+    diverge. Sampling across the range also catches a mid-novel split or
+    merge (chapter counts differing by one between the sites), which a
+    first-chapters-only check would miss — every title after the split
+    would be off by one.
 
     Returns True if the offset checks out, False if it looks wrong, None
     if it could not be checked (e.g. the wuxiaworld bodies are gated for
@@ -407,9 +413,15 @@ def verify_title_offset(session, slug, wuxia_slug, wuxia_prefix,
     """
     import difflib
 
-    selected = [c for c in chapters
+    in_range = [c for c in chapters
                 if (start is None or c[0] >= start)
-                and (end is None or c[0] <= end)][:n_check]
+                and (end is None or c[0] <= end)]
+    if len(in_range) <= n_check:
+        selected = in_range
+    else:
+        idx = {0, 1, len(in_range) // 4, len(in_range) // 2,
+               3 * len(in_range) // 4, len(in_range) - 1}
+        selected = [in_range[i] for i in sorted(idx)]
     checked = 0
     for number, _nl_title in selected:
         key = novel_mod.chapter_key(slug, number)

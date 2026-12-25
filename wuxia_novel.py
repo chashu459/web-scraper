@@ -465,9 +465,15 @@ def build_epub(slug, total, prefix, session, out_path, book_title,
         """Fetch one chapter page: plain HTTP, browser retry if locked.
 
         Returns (title, text, champion); title and text are both None
-        when the page doesn't exist (the site redirects to its 404 page).
+        when the page doesn't exist (the site redirects to its 404 page,
+        which still answers with a 404 status).
         """
-        title, text, champion = get_chapter(session, url, novel_url)
+        try:
+            title, text, champion = get_chapter(session, url, novel_url)
+        except requests.HTTPError as e:
+            if e.response is not None and e.response.status_code == 404:
+                return None, None, False
+            raise
         if browser is not None and not champion and title is not None and (
                 text is None or TEASER_SUFFIX.search(title)):
             # Plain HTTP only gets the teaser (or nothing) for locked

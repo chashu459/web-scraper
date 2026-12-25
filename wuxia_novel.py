@@ -468,7 +468,7 @@ def build_epub(slug, total, prefix, session, out_path, book_title,
     gated_chapters = []  # (number, title) — login-gated, no text at all
     seen_hashes = {}
 
-    def fetch_url(url):
+    def fetch_url(url, label):
         """Fetch one chapter page: plain HTTP, browser retry if locked.
 
         Returns (title, text, champion); title and text are both None
@@ -487,16 +487,18 @@ def build_epub(slug, total, prefix, session, out_path, book_title,
             # chapters even with the browser's cookies — fetch through
             # the live browser instead, which sees the full text when
             # logged in. Champion early-access stays locked either way.
-            print("    locked over plain HTTP, retrying in the browser ...")
+            print(f"    {label}: locked over plain HTTP, "
+                  f"retrying in the browser ...")
             try:
                 b_title, b_text, b_champion = browser.fetch_chapter(url)
             except Exception as e:
-                print(f"    browser fetch failed: {e}", file=sys.stderr)
+                print(f"    {label}: browser fetch failed: {e}",
+                      file=sys.stderr)
                 b_title, b_text, b_champion = None, None, False
             champion = champion or b_champion
             if b_text and not (
                     b_title and TEASER_SUFFIX.search(b_title)):
-                print("    full text via browser")
+                print(f"    {label}: full text via browser")
                 title, text = b_title or title, b_text
             elif b_title and not title:
                 title = b_title
@@ -510,7 +512,8 @@ def build_epub(slug, total, prefix, session, out_path, book_title,
         plain URL doesn't exist, probe part URLs and merge their text
         into one chapter.
         """
-        title, text, champion = fetch_url(f"{novel_url}/{prefix}{number}")
+        title, text, champion = fetch_url(
+            f"{novel_url}/{prefix}{number}", f"chapter {number}")
         if champion or (title is not None and text is not None
                         and not TEASER_SUFFIX.search(title)):
             return title, text, champion
@@ -518,22 +521,53 @@ def build_epub(slug, total, prefix, session, out_path, book_title,
         # split chapter whose plain URL doesn't exist. Probe part URLs;
         # a genuinely locked chapter has no parts and falls through with
         # its original result.
+        #
+        # Probing stops at the first suffix that isn't a real part.
+        # Nonexistent suffixes don't reliably 404 — the site can answer
+        # with a locked-looking page — so a part only counts when it
+        # yields full text and its title names this chapter/part. A part
+        # that exists but is locked means the merged chapter would be
+        # incomplete, so the chapter is skipped rather than cached
+        # partial.
         parts = []
+        locked_part = False
         for part in range(1, 21):
+            label = f"chapter {number} part {part}"
             p_title, p_text, p_champion = fetch_url(
-                f"{novel_url}/{prefix}{number}-{part}")
-            if p_title is None and not p_champion:
+                f"{novel_url}/{prefix}{number}-{part}", label)
+            if p_champion:
+                parts.append((p_title, p_text, p_champion))
                 break
+            full = (p_text is not None and p_title is not None
+                    and not TEASER_SUFFIX.search(p_title))
+            names_part = bool(p_title) and (
+                f"({part})" in p_title
+                or re.search(rf"chapter\s+{number}\b", p_title, re.I))
+            if not full:
+                if names_part and f"({part})" in (p_title or ""):
+                    locked_part = True
+                    print(f"    {label}: exists but locked; "
+                          f"chapter {number} would be incomplete, "
+                          f"skipping it for now")
+                elif parts:
+                    print(f"    {label}: no such part; "
+                          f"chapter {number} has {len(parts)} part(s)")
+                break
+            if part > 1 and not names_part:
+                print(f"    {label}: title {p_title!r} doesn't name "
+                      f"this chapter/part; stopping part probe")
+                break
+            print(f"    {label}: downloaded "
+                  f"({len(p_text.split())} words)")
             parts.append((p_title, p_text, p_champion))
             polite_sleep(min_delay, max_delay)
         if not parts:
             return title, text, champion
-        print(f"    chapter {number} is split into {len(parts)} parts; "
-              f"merging")
         title = re.sub(r"\s*\(\d+\)\s*$", "", parts[0][0] or "")
         champion = any(p[2] for p in parts)
-        if champion or any(p[1] is None for p in parts):
+        if champion or locked_part:
             return title, None, champion
+        print(f"    chapter {number}: merging {len(parts)} parts")
         if any(p[0] and TEASER_SUFFIX.search(p[0]) for p in parts):
             return title + " (Teaser)", parts[0][1], champion
         return title, "\n\n".join(p[1] for p in parts), champion

@@ -406,15 +406,22 @@ class WuxiaBrowser:
         """
         import time
         deadline = time.monotonic() + timeout_ms / 1000
+        announced = False
         while time.monotonic() < deadline:
             try:
                 heading = self.page.query_selector(
                     'h4[data-testid="heading"]')
-                text = heading.inner_text() if heading else ""
+                text = heading.inner_text().strip() if heading else ""
             except Exception:
                 return False
-            if heading and "(Teaser)" not in text:
+            if text and "(Teaser)" not in text:
                 return True
+            # Heading missing/empty (still rendering) or still a teaser:
+            # keep waiting. An empty heading must not count as swapped —
+            # that made the wait return instantly on slow renders.
+            if not announced:
+                print("    waiting for the full text to load ...")
+                announced = True
             self.page.wait_for_timeout(500)
         return False
 
